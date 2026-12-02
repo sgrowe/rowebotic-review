@@ -16,10 +16,10 @@ Run from the root of the repo under review.
 | Command                         | What it does                                                                     |
 | ------------------------------- | -------------------------------------------------------------------------------- |
 | `rowebotic-review login`        | ChatGPT browser login. Stores tokens in `~/.rowebotic-review/auth.json`.         |
-| `rowebotic-review review <pr>`  | Reviews one PR of the current repo and posts a `COMMENT` review.                 |
+| `rowebotic-review review <pr>`  | Reviews one PR of the current repo and posts the review to GitHub.               |
 | `rowebotic-review watch`        | Reviews matching PRs in batches of up to five, forever.                                    |
 
-The repo comes from `gh repo view`. There is no dry run. The review event is always `COMMENT`: never `APPROVE`, never `REQUEST_CHANGES`. There is no footer.
+The repo comes from `gh repo view`. There is no dry run. The orchestrator approves low-risk PRs when all selected reviewers succeed and no issues are flagged. Otherwise it comments. It never requests changes. There is no footer.
 
 Exit codes: 0 ok, 1 error or review not posted, 2 usage, 3 usage limit, 4 login needed, 130 stopped.
 
@@ -154,7 +154,7 @@ Reviewer delegation is non-blocking, so the orchestrator verifies early reviewer
 - `pull_request_review_write` raises while any reviewer is running or has unread results, so a review never silently misses a reviewer.
 - A final answer while results are outstanding is not accepted (`AgentSpec.beforeFinish`): the host waits for a reviewer that finished since the last such wake, then sends a user message (a `request` record with `wake: true`) naming the finished and running keys. Each wake needs a newly finished reviewer, so there is at most one per reviewer. If every finished reviewer was already announced and none is running, the answer is accepted with a warning.
 
-The orchestrator posts the review itself: create a pending review on the head SHA, add one comment per finding, submit with `COMMENT`. If a pending review already exists it stops without deleting it.
+The orchestrator assesses the overall risk while reviewers run. After verifying their findings, it creates a pending review on the head SHA, adds one comment per new finding, and submits with the chosen event. If a pending review already exists it stops without deleting it.
 
 GitHub allows one pending review per account per PR. Before fetching context, the run looks up the account's pending review (GraphQL, for timestamps). One with activity in the last 15 minutes fails the run, because it may be someone's draft. An older one is treated as abandoned, usually by a run killed mid-post. The run submits it as-is with the body `Comments from an interrupted review.`, keeping any draft body above that note. It deletes it only if it has neither comments nor a body. Then it reviews as normal. The flushed body has no Rowebotic heading, so it never counts as a review of the head.
 
