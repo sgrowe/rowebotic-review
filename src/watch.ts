@@ -3,7 +3,7 @@
 
 import { setTimeout as sleep } from 'node:timers/promises'
 import { AuthError } from './auth.ts'
-import { type GitHub, hasRoweboticReview, isSubmittedRoweboticReview, pendingReviewBlocker, type Repo, type PullRequest } from './github.ts'
+import { type GitHub, hasRoweboticReview, isSubmittedRoweboticReview, pendingReviewBlocker, type Review, type Repo, type PullRequest } from './github.ts'
 import { UsageLimitError } from './model.ts'
 
 export const INTERVAL_MS = 3 * 60 * 1000
@@ -17,17 +17,22 @@ export function searchQuery(base: string, now: number): string {
   return `${base} updated:>=${new Date(now - RECENT_MS).toISOString()} sort:created-asc`
 }
 
+export type WaitingPr = { number: number; title?: string; reason: 'Debouncing' | 'Retrying'; at: number }
+
 export type WatchDeps = {
   github: Pick<GitHub, 'search' | 'pullRequest' | 'headCommittedAt' | 'reviewsBy' | 'pendingReview'>
   repo: Repo
   login: string
   search: string
-  reviewBatch: (prs: PullRequest[], signal: AbortSignal) => Promise<PromiseSettledResult<{ headSha: string }>[]>
+  reviewBatch: (prs: PullRequest[], signal: AbortSignal) => Promise<PromiseSettledResult<{ headSha: string; commentCount: number }>[]>
   log: (text: string) => void
   signal: AbortSignal
   /** Soft stop: start no new searches or batches, but let a running batch finish. */
   stopping?: AbortSignal
   idleDelay?: (now: number) => number
+  onSearch?: (query: string) => void
+  onWaiting?: (prs: WaitingPr[]) => void
+  onReviewed?: (pr: PullRequest, review: Review, commentCount: number) => void
   onStatus?: (status: { phase: 'polling' | 'idle' | 'quota wait' | 'retrying'; at: number; nextPollAt?: number }) => void
   now?: () => number
   sleep?: (ms: number, signal: AbortSignal) => Promise<unknown>
@@ -51,16 +56,25 @@ export class Watcher {
     const { github, repo, login, log, signal, stopping } = this.#deps
     if (stopping?.aborted) return false
     const cutoff = this.#now() - RECENT_MS
-    const numbers = await github.search(repo, searchQuery(this.#deps.search, this.#now()))
+    const query = searchQuery(this.#deps.search, this.#now())
+    this.#deps.onSearch?.(query)
+    const numbers = await github.search(repo, query)
+    const waiting: WaitingPr[] = []
     const selected: PullRequest[] = []
-    const retry = (number: number, error: unknown) => {
+    const retry = (number: number, error: unknown, title?: string) => {
       log(`PR #${number}: ${error instanceof Error ? error.message : String(error)}. Retrying in 3 minutes.`)
-      this.nextReviewAt.set(number, this.#now() + INTERVAL_MS)
+      const at = this.#now() + INTERVAL_MS
+      this.nextReviewAt.set(number, at)
+      waiting.push({ number, title, reason: 'Retrying', at })
     }
     for (const number of new Set(numbers)) {
       signal.throwIfAborted()
       if (stopping?.aborted) return false
-      if ((this.nextReviewAt.get(number) ?? 0) > this.#now()) continue
+      const retryAt = this.nextReviewAt.get(number)
+      if (retryAt !== undefined && retryAt > this.#now()) {
+        waiting.push({ number, reason: 'Retrying', at: retryAt })
+        continue
+      }
       try {
         const pr = await github.pullRequest(repo, number)
         const committedAt = await github.headCommittedAt(repo, pr.head.sha)
@@ -79,7 +93,10 @@ export class Watcher {
           if (blocker) throw new Error(blocker)
         }
         const previouslyReviewed = reviews.some(isSubmittedRoweboticReview)
-        if (previouslyReviewed && committedAt > this.#now() - DEBOUNCE_MS) continue
+        if (previouslyReviewed && committedAt > this.#now() - DEBOUNCE_MS) {
+          waiting.push({ number, title: pr.title, reason: 'Debouncing', at: committedAt + DEBOUNCE_MS })
+          continue
+        }
         selected.push(pr)
         if (selected.length === MAX_BATCH_SIZE) break
       } catch (error) {
@@ -87,6 +104,7 @@ export class Watcher {
         retry(number, error)
       }
     }
+    this.#deps.onWaiting?.([...waiting])
     if (!selected.length || stopping?.aborted) return false
     for (const pr of selected) log(`PR #${pr.number}: reviewing ${pr.head.ref} at ${pr.head.sha.slice(0, 7)}.`)
     const results = await this.#deps.reviewBatch(selected, signal)
@@ -102,9 +120,11 @@ export class Watcher {
         if (result.value.headSha !== pr.head.sha) throw new Error('review returned a different head than selected')
         const current = await github.pullRequest(repo, pr.number)
         const submitted = await github.reviewsBy(repo, pr.number, login)
-        if (!hasRoweboticReview(pr.head.sha, submitted)) {
+        const review = submitted.findLast(review => review.commit_id === pr.head.sha && isSubmittedRoweboticReview(review))
+        if (!review) {
           throw new Error('no submitted Rowebotic review found for the reviewed head; see the output above')
         }
+        this.#deps.onReviewed?.(pr, review, result.value.commentCount)
         if (hasRoweboticReview(current.head.sha, submitted)) {
           log(`PR #${pr.number}: current head has been reviewed.`)
         } else {
@@ -114,9 +134,10 @@ export class Watcher {
       } catch (error) {
         if (signal.aborted) throw error
         if (error instanceof UsageLimitError || error instanceof AuthError) fatal.push(error)
-        else retry(pr.number, error)
+        else retry(pr.number, error, pr.title)
       }
     }
+    this.#deps.onWaiting?.(waiting)
     const auth = fatal.find(error => error instanceof AuthError)
     if (auth) throw auth
     const limits = fatal.filter((error): error is UsageLimitError => error instanceof UsageLimitError)

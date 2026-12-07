@@ -9,13 +9,17 @@ import { loadProject } from './config.ts'
 import { GitHub, repoSlug } from './github.ts'
 import { runHook } from './hooks.ts'
 import { createReviewModel, reviewBatch } from './review.ts'
-import { Watcher } from './watch.ts'
+import { Watcher, type WaitingPr } from './watch.ts'
 
 const retryMs = 60_000
 
 type Status = {
   phase: string
-  prs: { number: number; url: string }[]
+  repo?: string
+  query?: string
+  prs: { number: number; title: string }[]
+  waiting: WaitingPr[]
+  recent: { id: number; number: number; title: string; url: string; state: string; at: number; comments: number }[]
   lastPollAt?: number
   nextPollAt?: number
 }
@@ -136,12 +140,13 @@ export async function serve(log: (line: string) => void, signal: AbortSignal, st
   delete process.env.DATABASE_URL
   delete process.env.ROWEBOTIC_CHATGPT_AUTH
 
-  const status: Status = { phase: 'starting', prs: [] }
+  const status: Status = { phase: 'starting', prs: [], waiting: [], recent: [] }
   const rawLog = log
   const githubToken = process.env.GH_TOKEN
   log = line => rawLog(githubToken ? line.replaceAll(githubToken, '[redacted]') : line)
   const report: Report = (phase, error) => {
     status.phase = phase
+    status.waiting = []
     status.prs = []
     status.nextPollAt = undefined
     if (error) {
@@ -195,8 +200,17 @@ export async function serve(log: (line: string) => void, signal: AbortSignal, st
           tokens ??= await loadTokenStore(client, bootstrap, stop)
           await tokens.accessToken()
           const model = await createReviewModel(tokens)
+          status.repo = repoSlug(repo)
           const watcher = new Watcher({
             github, repo, login, search: project.search, idleDelay: project.idleDelay, log, signal: stop, stopping,
+            onSearch: query => { status.query = query },
+            onWaiting: prs => { status.waiting = prs },
+            onReviewed: (pr, review, comments) => {
+              const row = { id: review.id, number: pr.number, title: pr.title, url: review.html_url,
+                state: review.state, at: Date.parse(review.submitted_at!), comments }
+              status.recent = [row, ...status.recent.filter(prev => prev.id !== row.id)]
+                .sort((a, b) => b.at - a.at).slice(0, 25)
+            },
             onStatus: ({ phase, at, nextPollAt }) => {
               if (phase !== 'retrying' || status.phase !== 'preparation failed') status.phase = phase
               if (phase === 'polling') status.lastPollAt = at
@@ -205,7 +219,7 @@ export async function serve(log: (line: string) => void, signal: AbortSignal, st
             },
             reviewBatch: async (prs, batchSignal) => {
               status.prs = prs.map(pr => ({
-                number: pr.number, url: `https://github.com/${repoSlug(repo)}/pull/${pr.number}`,
+                number: pr.number, title: pr.title,
               }))
               return reviewBatch({
                 root, project, prs, model, strictPrepare: true, print: log,
@@ -283,8 +297,14 @@ function escapeHtml(value: string): string {
 }
 
 function dashboard(res: ServerResponse, status: Status) {
-  const date = (value?: number) => value === undefined ? '—' : new Date(value).toISOString()
-  const links = status.prs.map(pr => `<li><a href="${escapeHtml(pr.url)}">PR #${pr.number}</a></li>`).join('')
+  const date = (value?: number) => value === undefined ? '—' : new Date(value).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+  const link = (pr: { number: number; title?: string }, url = `https://github.com/${status.repo}/pull/${pr.number}`) =>
+    `<a href="${escapeHtml(url)}">#${pr.number}${pr.title ? ' ' + escapeHtml(pr.title) : ''}</a>`
+  const active = status.prs.map(pr => `<li>${link(pr)}</li>`).join('')
+  const waiting = status.waiting.map(pr =>
+    `<li>${link(pr)} · ${pr.reason} · eligible after ${date(pr.at)}</li>`).join('')
+  const recent = status.recent.map(pr => `<tr><td>${link(pr, pr.url)}</td>
+    <td>${escapeHtml(pr.state.toLowerCase().replaceAll('_', ' '))}</td><td>${pr.comments}</td><td>${date(pr.at)}</td></tr>`).join('')
   res.writeHead(200, {
     'Content-Type': 'text/html; charset=utf-8',
     'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
@@ -293,15 +313,28 @@ function dashboard(res: ServerResponse, status: Status) {
 <meta http-equiv="refresh" content="15"><title>Rowebotic Review</title>
 <style>
   :root { color-scheme: light dark }
-  body { max-width: 40rem; margin: 3rem auto; padding: 0 1.25rem; font: 1rem / 1.55 system-ui, sans-serif }
+  body { max-width: 76rem; margin: 3rem auto; padding: 0 1.25rem; font: .9rem / 1.55 Menlo, Monaco, monospace }
   h1 { margin-bottom: 1.5rem; line-height: 1.15 }
   dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem }
   dd { margin: 0 }
+  code { font: inherit; overflow-wrap: anywhere }
+  section { margin-top: 2rem }
+  .history { overflow-x: auto }
+  table { width: 100%; border-collapse: collapse }
+  th, td { text-align: left; vertical-align: top; padding: .4rem .65rem .4rem 0; border-bottom: 1px solid GrayText }
+  td:last-child { white-space: nowrap }
 </style>
 </head><body><main><h1>Rowebotic Review</h1>
 <dl><dt>Status</dt><dd>${escapeHtml(status.phase)}</dd>
 <dt>Last poll</dt><dd>${date(status.lastPollAt)}</dd>
 <dt>Next poll</dt><dd>${date(status.nextPollAt)}</dd></dl>
-${links ? `<h2>Active reviews</h2><ul>${links}</ul>` : ''}
+${active ? `<section><h2>Active batch</h2><ul>${active}</ul></section>` : ''}
+<section><h2>Waiting PRs</h2>${waiting ? `<ul>${waiting}</ul>` : '<p>No waiting PRs observed.</p>'}</section>
+<section><h2>Recent reviews</h2>${recent ? `<div class="history"><table><thead><tr><th>Pull request</th><th>Verdict</th><th>Comments</th><th>Submitted</th></tr></thead>
+<tbody>${recent}</tbody></table></div>` : '<p>No completed reviews since startup.</p>'}</section>
+${status.query ? `<section><h2>Review criteria</h2>
+${status.query.includes('label:rowebotic-review') ? '<p>To request a review, add the <strong>rowebotic-review</strong> label to your PR.</p>' : ''}
+<p>Open PRs in ${escapeHtml(status.repo!)} matching the watcher’s GitHub search</p>
+<code>${escapeHtml(status.query)}</code></section>` : ''}
 </main></body></html>`)
 }

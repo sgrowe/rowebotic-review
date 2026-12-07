@@ -48,7 +48,7 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
     reviewBatch: async selected => Promise.allSettled(selected.map(async pr => {
       reviewed.push(pr.number)
       await onReview(pr.number)
-      return { headSha: pr.head.sha }
+      return { headSha: pr.head.sha, commentCount: 0 }
     })),
     log: text => logs.push(text),
     signal: controller.signal,

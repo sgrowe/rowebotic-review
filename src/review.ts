@@ -235,7 +235,7 @@ export type ReviewOptions = {
   prepared?: { project: ProjectConfig; repo: Repo; pr: PullRequest; servers: McpServers; pool: Monty; model: ReturnType<typeof modelCaller>; batchId: string; batchSize: number; poolCapacity: number }
 }
 
-export type ReviewOutcome = { result: OrchestratorResult; headSha: string; transcriptPath: string }
+export type ReviewOutcome = { result: OrchestratorResult; headSha: string; commentCount: number; transcriptPath: string }
 
 /** Acquire both runtime resources, releasing MCP clients if the pool fails to start. */
 export async function startReviewResources(
@@ -736,7 +736,19 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
     })
 
     reviews = createReviewFunctions({ concerns: project.concerns, run: reviewRunner, log: text => transcript.log('orchestrator', text), stopping: options.stopping, stopRun: error => runController.abort(error) })
-    const githubFunctions = mcpHostFunctions(mcp.github).map(fn => (fn.name === 'pull_request_review_write' ? reviews!.guard(fn) : fn))
+    let commentCount = 0
+    const githubFunctions = mcpHostFunctions(mcp.github).map(fn => {
+      if (fn.name === 'pull_request_review_write') return reviews!.guard(fn)
+      if (fn.name !== 'add_comment_to_pending_review') return fn
+      return {
+        ...fn,
+        call: async (...args: Parameters<HostFunction['call']>) => {
+          const response = await fn.call(...args)
+          commentCount++
+          return response
+        },
+      }
+    })
     const orchestratorFunctions = [...mcpHostFunctions(mcp.jj), ...mcpHostFunctions(mcp.psql), ...githubFunctions, ...reviews.functions]
     const orchestratorInstructions = buildInstructions([
       prompt('orchestrator'),
@@ -792,7 +804,7 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
     for (const line of summaryLines(result)) print(line)
     for (const line of transcript.summaryLines()) print(line)
     print(`transcript: ${transcript.path}`)
-    return { result, headSha, transcriptPath: transcript.path }
+    return { result, headSha, commentCount, transcriptPath: transcript.path }
   } catch (error) {
     transcript.write('run_end', 'run', { ok: false, durationMs: Date.now() - started, error: describeError(error), totals: transcript.runTotals() })
     for (const line of transcript.summaryLines()) print(line)
