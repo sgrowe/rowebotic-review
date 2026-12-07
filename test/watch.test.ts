@@ -3,7 +3,7 @@ import { describe, it } from 'node:test'
 import { STALE_PENDING_MS, type PullRequest, type Review } from '../src/github.ts'
 import { AuthError } from '../src/auth.ts'
 import { UsageLimitError } from '../src/model.ts'
-import { IDLE_MS, INTERVAL_MS, RECENT_MS, searchQuery, Watcher } from '../src/watch.ts'
+import { IDLE_MS, INTERVAL_MS, RECENT_MS, searchQuery, type WaitingPr, Watcher } from '../src/watch.ts'
 
 const NOW = Date.parse('2026-11-05T12:00:00Z')
 
@@ -18,6 +18,8 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
   const searches: string[] = []
   const reviewed: number[] = []
   const reviewCalls: string[] = []
+  let waiting: WaitingPr[] = []
+  const completed: { number: number; state: string; comments: number }[] = []
   const logs: string[] = []
   let now = NOW
   const github = {
@@ -50,6 +52,8 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
       await onReview(pr.number)
       return { headSha: pr.head.sha, commentCount: 0 }
     })),
+    onWaiting: prs => { waiting = prs },
+    onReviewed: (pr, review, comments) => completed.push({ number: pr.number, state: review.state, comments }),
     log: text => logs.push(text),
     signal: controller.signal,
     stopping: stopping.signal,
@@ -58,6 +62,9 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
   })
   return {
     watcher,
+    github,
+    get waiting() { return waiting },
+    completed,
     sleeps,
     sleepSignals,
     setOnSleep: (fn: () => void) => (onSleep = fn),
@@ -183,10 +190,44 @@ it('debounces only previously reviewed PRs and includes the two-minute boundary'
   prs[2].sha = 'new-b'
   await t.watcher.reviewBatch()
   assert.deepEqual(t.reviewed, [2])
+  assert.deepEqual(t.waiting.map(({ number, reason, at }) => ({ number, reason, at })), [
+    { number: 1, reason: 'Debouncing', at: NOW + 60_000 },
+  ])
+  assert.deepEqual(t.completed, [{ number: 2, state: 'COMMENTED', comments: 0 }])
   t.setNow(NOW + 60_000)
   await t.watcher.reviewBatch()
   assert.deepEqual(t.reviewed, [2,1])
+  assert.deepEqual(t.waiting, [])
   assert.equal(t.watcher.nextReviewAt.size, 0)
+})
+
+it('recovers the dashboard entry after a transient verification failure', async () => {
+  const t = fake({ 1: { sha: 'a', committedAt: recent, reviews: [] } }, [1])
+  const lookup = t.github.reviewsBy
+  t.setOnReview(number => {
+    t.submit(number)
+    t.github.reviewsBy = async () => { throw new Error('temporarily unavailable') }
+  })
+  await t.watcher.reviewBatch()
+  assert.deepEqual(t.completed, [])
+  t.github.reviewsBy = lookup
+  t.setNow(NOW + INTERVAL_MS)
+  await t.watcher.reviewBatch()
+  assert.deepEqual(t.reviewed, [1])
+  assert.deepEqual(t.completed, [{ number: 1, state: 'COMMENTED', comments: 0 }])
+})
+
+it('keeps a known wait beyond the batch selection cutoff', async () => {
+  const order = [6]
+  const prs = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [i + 1, { sha: `sha${i}`, committedAt: recent, reviews: [] as Review[] }]))
+  const t = fake(prs, order)
+  t.submit(6)
+  prs[6]!.sha = 'updated'
+  await t.watcher.reviewBatch()
+  order.unshift(1, 2, 3, 4, 5)
+  await t.watcher.reviewBatch()
+  assert.deepEqual(t.waiting.map(wait => wait.number), [6])
+  assert.deepEqual(t.reviewed, [1, 2, 3, 4, 5])
 })
 
 it('waits for peers before surfacing a usage limit', async () => {

@@ -40,6 +40,8 @@ export type WatchDeps = {
 
 export class Watcher {
   readonly nextReviewAt = new Map<number, number>()
+  readonly #waiting = new Map<number, WaitingPr>()
+  readonly #unconfirmed = new Map<number, { pr: PullRequest; comments: number }>()
   readonly #staleHeads = new Map<number, string>()
   readonly #deps: WatchDeps
   readonly #now: () => number
@@ -51,6 +53,16 @@ export class Watcher {
     this.#sleep = deps.sleep ?? ((ms, signal) => sleep(ms, undefined, { signal }))
   }
 
+  #confirmReview(number: number, reviews: Review[]) {
+    const run = this.#unconfirmed.get(number)
+    if (!run) return
+    const review = reviews.findLast(review => review.commit_id === run.pr.head.sha && isSubmittedRoweboticReview(review))
+    if (review) {
+      this.#deps.onReviewed?.(run.pr, review, run.comments)
+      this.#unconfirmed.delete(number)
+    }
+  }
+
   /** Select and finish one batch before allowing another search. */
   async reviewBatch(): Promise<boolean> {
     const { github, repo, login, log, signal, stopping } = this.#deps
@@ -59,22 +71,29 @@ export class Watcher {
     const query = searchQuery(this.#deps.search, this.#now())
     this.#deps.onSearch?.(query)
     const numbers = await github.search(repo, query)
-    const waiting: WaitingPr[] = []
+    const candidates = new Set(numbers)
+    for (const [number, wait] of this.#waiting) {
+      if (!candidates.has(number) || wait.at <= this.#now()) this.#waiting.delete(number)
+    }
+    for (const number of this.#unconfirmed.keys()) {
+      if (!candidates.has(number)) this.#unconfirmed.delete(number)
+    }
     const selected: PullRequest[] = []
     const retry = (number: number, error: unknown, title?: string) => {
       log(`PR #${number}: ${error instanceof Error ? error.message : String(error)}. Retrying in 3 minutes.`)
       const at = this.#now() + INTERVAL_MS
       this.nextReviewAt.set(number, at)
-      waiting.push({ number, title, reason: 'Retrying', at })
+      this.#waiting.set(number, { number, title, reason: 'Retrying', at })
     }
-    for (const number of new Set(numbers)) {
+    for (const number of candidates) {
       signal.throwIfAborted()
       if (stopping?.aborted) return false
       const retryAt = this.nextReviewAt.get(number)
       if (retryAt !== undefined && retryAt > this.#now()) {
-        waiting.push({ number, reason: 'Retrying', at: retryAt })
+        if (!this.#waiting.has(number)) this.#waiting.set(number, { number, reason: 'Retrying', at: retryAt })
         continue
       }
+      this.#waiting.delete(number)
       try {
         const pr = await github.pullRequest(repo, number)
         const committedAt = await github.headCommittedAt(repo, pr.head.sha)
@@ -86,6 +105,7 @@ export class Watcher {
           continue
         }
         const reviews = await github.reviewsBy(repo, number, login)
+        this.#confirmReview(number, reviews)
         if (hasRoweboticReview(pr.head.sha, reviews)) continue
         if (reviews.some(review => review.state === 'PENDING')) {
           // A stale one is flushed by the review run before it posts.
@@ -94,7 +114,7 @@ export class Watcher {
         }
         const previouslyReviewed = reviews.some(isSubmittedRoweboticReview)
         if (previouslyReviewed && committedAt > this.#now() - DEBOUNCE_MS) {
-          waiting.push({ number, title: pr.title, reason: 'Debouncing', at: committedAt + DEBOUNCE_MS })
+          this.#waiting.set(number, { number, title: pr.title, reason: 'Debouncing', at: committedAt + DEBOUNCE_MS })
           continue
         }
         selected.push(pr)
@@ -104,7 +124,7 @@ export class Watcher {
         retry(number, error)
       }
     }
-    this.#deps.onWaiting?.([...waiting])
+    this.#deps.onWaiting?.([...this.#waiting.values()])
     if (!selected.length || stopping?.aborted) return false
     for (const pr of selected) log(`PR #${pr.number}: reviewing ${pr.head.ref} at ${pr.head.sha.slice(0, 7)}.`)
     const results = await this.#deps.reviewBatch(selected, signal)
@@ -118,13 +138,13 @@ export class Watcher {
         if (!result) throw new Error('missing batch result')
         if (result.status === 'rejected') throw result.reason
         if (result.value.headSha !== pr.head.sha) throw new Error('review returned a different head than selected')
+        if (this.#deps.onReviewed) this.#unconfirmed.set(pr.number, { pr, comments: result.value.commentCount })
         const current = await github.pullRequest(repo, pr.number)
         const submitted = await github.reviewsBy(repo, pr.number, login)
-        const review = submitted.findLast(review => review.commit_id === pr.head.sha && isSubmittedRoweboticReview(review))
-        if (!review) {
+        if (!hasRoweboticReview(pr.head.sha, submitted)) {
           throw new Error('no submitted Rowebotic review found for the reviewed head; see the output above')
         }
-        this.#deps.onReviewed?.(pr, review, result.value.commentCount)
+        this.#confirmReview(pr.number, submitted)
         if (hasRoweboticReview(current.head.sha, submitted)) {
           log(`PR #${pr.number}: current head has been reviewed.`)
         } else {
@@ -137,7 +157,7 @@ export class Watcher {
         else retry(pr.number, error, pr.title)
       }
     }
-    this.#deps.onWaiting?.(waiting)
+    this.#deps.onWaiting?.([...this.#waiting.values()])
     const auth = fatal.find(error => error instanceof AuthError)
     if (auth) throw auth
     const limits = fatal.filter((error): error is UsageLimitError => error instanceof UsageLimitError)
