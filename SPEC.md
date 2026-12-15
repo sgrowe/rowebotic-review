@@ -158,7 +158,13 @@ The orchestrator assesses the overall risk while reviewers run. Reviewers supply
 
 GitHub allows one pending review per account per PR. Before fetching context, the run looks up the account's pending review (GraphQL, for timestamps). One with activity in the last 15 minutes fails the run, because it may be someone's draft. An older one is treated as abandoned, usually by a run killed mid-post. The run submits it as-is with the body `Comments from an interrupted review.`, keeping any draft body above that note. It deletes it only if it has neither comments nor a body. Then it reviews as normal. The flushed body has no Rowebotic heading, so it never counts as a review of the head.
 
-A reviewer's first message is its concern body followed by the change ID, `from`, `to`, path scope and intent. Its instructions are the same for every reviewer.
+A reviewer's first message is its concern body followed by the change ID, revisions, path scope and intent. Its instructions are the same for every reviewer.
+
+### Follow-up reviews
+
+The most recent complete Rowebotic review submitted by the authenticated operator supplies `since`, using its full GitHub commit ID. Only submitted comments and approvals qualify. A review marked incomplete cannot advance the baseline. The watcher's separate rules for scheduling a head are unchanged.
+
+Both roles receive `since` and the paths changed in both `since` → `to` and `from` → `to`. Comparing trees works across rebases when the old head is available. A missing baseline or failed comparison falls back to a full review. The update drives concern selection and discovery, including regressions from fixes and reversions. The full PR remains the reference for attribution, risk and GitHub line numbers. Only a credible shipping blocker warrants a new finding on unchanged PR code. The orchestrator rechecks open issues independently even when the update is empty.
 
 ### Structured final output
 

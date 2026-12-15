@@ -234,12 +234,25 @@ export function hasRoweboticReview(headSha: string, reviews: Review[]): boolean 
   return reviews.some(review => review.commit_id === headSha && isSubmittedRoweboticReview(review))
 }
 
+/** Only the operator's completed reviews can narrow the next review's scope. */
+export function lastReviewedHead(reviews: Review[], login: string): string | undefined {
+  const completed = reviews.filter(review =>
+    review.user?.login.toLowerCase() === login.toLowerCase()
+    && isSubmittedRoweboticReview(review)
+    && (review.state === 'COMMENTED' || review.state === 'APPROVED')
+    && !/Review incomplete:|in the completed checks\./i.test(review.body)
+    && /^[0-9a-f]{40}$/.test(review.commit_id),
+  )
+  return completed.sort((a, b) => Date.parse(b.submitted_at!) - Date.parse(a.submitted_at!) || b.id - a.id)[0]?.commit_id
+}
+
 export type PrContext = {
   title: string
   author: string | null
   url: string
   headRef: string
   headSha: string
+  lastReviewedHead?: string
   baseRef: string
   description: string
   reviews: { author: string | null; state: string; submittedAt: string | null; commit: string; url: string; body: string }[]
@@ -259,6 +272,7 @@ export async function fetchContext(github: GitHub, repo: Repo, pr: PullRequest):
     url: pr.html_url,
     headRef: pr.head.ref,
     headSha: pr.head.sha,
+    lastReviewedHead: reviews.some(isSubmittedRoweboticReview) ? lastReviewedHead(reviews, await github.login()) : undefined,
     baseRef: pr.base.ref,
     description: pr.body ?? '',
     reviews: reviews

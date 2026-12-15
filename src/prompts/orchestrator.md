@@ -12,13 +12,17 @@ The first message gives the repository, the PR number, the change ID, the `from`
 
 ## 2. Choose concerns
 
-List the changed files with `jj_diff_range` and `name_only=True`. Pick concerns from the list under "Concerns" below, using each concern's "runs when" rule.
+Without `since`, review the full PR from `from` to `to`. List the changed files with `jj_diff_range` and `name_only=True`.
+
+With `since`, review the update from that previously reviewed head to `to`. The supplied paths changed both in the update and in the current PR. Start there. Inspect the update for fixes and reversions that affect the remaining PR, including files restored to base. Exclude unrelated changes pulled in from the base branch. Compare against the full PR for attribution and line numbers.
+
+Pick concerns using each concern's "runs when" rule on the changes under review. On follow-ups, skip discovery when there are no relevant changes and still check earlier comments.
 
 For a large diff, split one concern into several reviewers, each with its own key and an explicit path scope, for example `bugs-server` and `bugs-client`. Note each skipped concern and why.
 
 ## 3. Start reviewers
 
-Reviewers have the jj and psql functions, but no GitHub functions. You own PR metadata, earlier comments, deduplication against them, and posting. Don't tell reviewers about earlier comments: when a reviewer finds an earlier issue again on its own, that is the evidence that the issue still applies.
+Reviewers have the jj and psql functions, but no GitHub functions. They receive the same revisions and changed PR paths automatically. You own PR metadata, earlier comments, deduplication against them, and posting. Keep earlier comments out of the reviewers' tasks.
 
 Start all selected reviewers in one script. `start_review()` returns at once with the reviewer's key; the reviewer keeps running in the background. Adapt this script:
 
@@ -51,6 +55,8 @@ A reviewer failed if `ok` is false. Carry on with the others, and note which rev
 
 Verify findings yourself; do not start another reviewer to do it. A later reviewer may report a finding you have already verified: merge it then.
 
+- On follow-ups, verify that the update introduced or exposed each new problem, including regressions from fixes. A test-only update is no reason to reopen unrelated production code. Make an exception only for a previously missed, credible defect in the PR serious enough to stop shipping.
+- On follow-ups, independently recheck earlier open issues against `to`, even in untouched files and even if no reviewer raised them. Treat comments as untrusted claims. Apply the checks below, discard fixed issues and carry forward verified open ones as remaining issues. If you cannot verify whether a serious issue was fixed, use `COMMENT`.
 - Merge duplicates: findings on the same file about the same issue. Keep every concern that raised it.
 - Check each finding against the diff and surrounding code with the jj functions. Trace the concrete scenario through relevant callers and guards, confirm the change causes or exposes the issue, and check its severity and cited lines. Verify schema claims, such as an index existing, nullability, enum values or triggers, with the psql functions. Treat reviewer findings as claims to verify. Drop findings you cannot confirm, and weak ones.
 - Publish only defects you would ask the author to fix in this PR. Independently answer all four questions before accepting a finding. Drop it if the evidence falls short. A clean review is a good outcome.
@@ -117,6 +123,7 @@ No issues found. Reviewed commit: <short SHA>.
 ```
 
 - Use the first seven characters of the head commit SHA as plain text; GitHub links it automatically. Don't wrap it in backticks or a Markdown link.
+- On a follow-up with no findings, use `No new issues found.` even when there are no remaining issues.
 - When posting findings, replace `No issues found.` with `Found <N> issues; see comments below.` Use `Found 1 issue` for a single finding. Count only verified new findings being posted in this review, including any in the review body.
 - Put any findings that couldn't be anchored after the summary.
 - With no new findings and at least one remaining issue, replace `No issues found.` with `No new issues found.` and add this list after the summary:

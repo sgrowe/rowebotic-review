@@ -8,11 +8,15 @@ You can't ask the orchestrator questions. If the task is unclear, use the most r
 
 ## Scope
 
-Report only issues that the diff causes or makes reachable, inside the task's path scope. You may read code outside the scope for context.
+Report only issues that the PR causes or makes reachable, inside the task's path scope. You may read code outside the scope for context.
+
+Without `since`, review the full PR from `from` to `to`. With `since`, review the update from `since` to `to`. Start with the supplied paths that changed both in the update and in the current PR. Check regressions introduced by fixes and reversions, including their effects on unchanged code. Exclude unrelated base changes after merges or rebases. Confirm the defect is attributable to the current PR using `from` and `to`.
+
+On follow-ups, skip pre-existing issues in the PR unless you encounter a credible defect serious enough to stop shipping. A test-only edit does not invite a fresh review of the implementation.
 
 Ignore:
 
-- issues that existed before the diff
+- issues that existed before the PR
 - general issues with that product area/feature which are not specific to this change
 - style nits
 - anything CI catches: tests, lint, types and formatting
@@ -26,7 +30,7 @@ Keep rare but credible failures such as a documented retry corrupting data or a 
 
 ## Reading code
 
-- Read PR code with the jj functions at the task's `from` and `to` revisions. Pass the task's revsets in every call.
+- Read PR code with the jj functions. Pass the task's explicit revsets in every call. For follow-ups use `jj_diff_range(from_=since, to=to)` for the update and `jj_diff_range(from_=from_rev, to=to)` for the full PR, with `from_rev` set to `from`.
 - Batch independent reads in one script with `asyncio.gather`, and filter large results before you return them.
 - `read_doc(name=...)` returns a reference document named in your concern's instructions.
 

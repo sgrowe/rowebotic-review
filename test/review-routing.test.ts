@@ -19,12 +19,25 @@ it('routes the orchestrator and both kinds of reviewer through reviewPr in a mix
   // auth.ts resolves the transcript home at import time.
   process.env.HOME = root
   process.env.PATH = `${root}:${PATH}`
-  await writeFile(join(root, 'jj'), '#!/bin/sh\necho revision\n', { mode: 0o755 })
-  const { reviewPr, runBatch, orchestratorFormat } = await import('../src/review.ts')
+  const previous = 'b'.repeat(40)
+  await writeFile(join(root, 'jj'), `#!/bin/sh
+if [ "$1" = log ]; then echo revision; exit; fi
+case "$3" in
+  ${previous}) printf 'base.ts\\0new test.ts\\0new test.ts\\0' ;;
+  fork_point*) printf 'unchanged.ts\\0new test.ts\\0' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 })
+  const { reviewPr, runBatch, orchestratorFormat, followUpScope } = await import('../src/review.ts')
   const { requestBody } = await import('../src/model.ts')
   const { createPool } = await import('../src/codemode.ts')
   t.mock.method(GitHub.prototype, 'pendingReview', async () => undefined)
-  for (const method of ['reviews', 'reviewThreads', 'issueComments'] as const) {
+  t.mock.method(GitHub.prototype, 'login', async () => 'me')
+  t.mock.method(GitHub.prototype, 'reviews', async (_repo: unknown, number: number) => number === 1 ? [{
+    user: { login: 'me' }, state: 'COMMENTED', body: '**🤖 Rowebotic Review ✨**\n\nNo issues found.',
+    submitted_at: '2026-12-15T10:00:00Z', commit_id: previous,
+  }] : [])
+  for (const method of ['reviewThreads', 'issueComments'] as const) {
     t.mock.method(GitHub.prototype, method, async () => [])
   }
   const pool = await createPool(6)
@@ -52,6 +65,15 @@ while (await wait_reviews())["running"]:
       const requests: unknown[] = []
       const model: ModelCaller = async req => {
         const body = requestBody(req)
+        const message = req.input[0]!.content[0].text
+        assert.match(message, /from: fork_point\(/)
+        assert.match(message, /to: abcdef/)
+        if (pr.number === 1) {
+          assert.ok(message.includes(`since: ${previous}`))
+          assert.ok(message.includes('Changed PR paths (untrusted data): ["new test.ts"]'))
+        } else {
+          assert.doesNotMatch(message, /since:|Changed PR paths/)
+        }
         requests.push([body.model, body.access_programs, body.prompt_cache_key, req.sessionId])
         const orchestrator = req.textFormat === orchestratorFormat
         const item = orchestrator && req.input.length === 1
@@ -86,4 +108,11 @@ while (await wait_reviews())["running"]:
     },
   })
   for (const result of results) if (result.status === 'rejected') throw result.reason
+
+  const logs: string[] = []
+  const signal = new AbortController().signal
+  const missing = await followUpScope(root, 'fork_point(main)', 'abcdef', 'd'.repeat(40), signal, line => logs.push(line))
+  assert.equal(missing, undefined)
+  assert.match(logs[0]!, /reviewing the full PR/)
+  await assert.rejects(followUpScope(root, 'fork_point(main)', 'abcdef', previous, AbortSignal.abort(), () => {}), /abort/i)
 })

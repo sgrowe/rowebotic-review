@@ -1,6 +1,34 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { pendingReviewBlocker, pendingReviewFrom, type PendingReviewPage, STALE_PENDING_MS } from '../src/github.ts'
+import { lastReviewedHead, pendingReviewBlocker, pendingReviewFrom, type PendingReviewPage, type Review, STALE_PENDING_MS } from '../src/github.ts'
+
+describe('lastReviewedHead', () => {
+  const heading = '**🤖 Rowebotic Review ✨**'
+  const complete: Review = {
+    id: 1, user: { login: 'Operator' }, state: 'COMMENTED', submitted_at: '2026-12-15T10:00:00Z',
+    commit_id: 'a'.repeat(40), html_url: '', body: `${heading}\n\nFound 2 issues; see comments below. Reviewed commit: aaaaaaa.`,
+  }
+
+  it('chooses the latest submission by the operator regardless of creation order', () => {
+    const older = { ...complete, id: 2, submitted_at: '2026-12-15T09:00:00Z', commit_id: 'b'.repeat(40) }
+    const approval = { ...older, state: 'APPROVED', submitted_at: '2026-12-15T11:00:00Z' }
+    assert.equal(lastReviewedHead([complete, older], 'operator'), complete.commit_id)
+    assert.equal(lastReviewedHead([approval, complete], 'operator'), approval.commit_id)
+  })
+
+  it('ignores incomplete, interrupted, unsubmitted, dismissed and other accounts’ reviews', () => {
+    const later = { ...complete, submitted_at: '2026-12-15T11:00:00Z', commit_id: 'c'.repeat(40) }
+    const ignored = [
+      { ...later, body: `${later.body}\n\nReview incomplete: bugs failed — timeout.` },
+      { ...later, body: `${heading}\n\nNo issues found in the completed checks.` },
+      { ...later, body: 'Comments from an interrupted review.' },
+      { ...later, state: 'PENDING' }, { ...later, submitted_at: null }, { ...later, state: 'DISMISSED' },
+      { ...later, user: { login: 'another' } }, { ...later, commit_id: '' },
+    ]
+    assert.equal(lastReviewedHead(ignored, 'operator'), undefined)
+    assert.equal(lastReviewedHead([complete, ...ignored], 'operator'), complete.commit_id)
+  })
+})
 
 function page(nodes: PendingReviewPage['data']['repository']['pullRequest']['reviews']['nodes']): PendingReviewPage {
   return { data: { repository: { pullRequest: { reviews: { nodes } } } } }
