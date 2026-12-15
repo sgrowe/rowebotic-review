@@ -31,12 +31,27 @@ describe('loadProject', () => {
     await chmod(join(dir, 'prepare'), 0o755)
     const project = await loadProject(root)
     assert.equal(project.search, 'label:x')
+    assert.equal(project.canaryLabel, undefined)
     assert.deepEqual(project.concerns.map(c => [c.name, c.body]), [['bugs', 'Bugs body'], ['design', 'Design body']])
     assert.ok(project.concerns.every(concern => concern.security === false))
     assert.equal(project.docs.get('effects'), 'Effects doc')
     assert.equal(project.instructions, 'Repo rules')
     assert.equal(project.prepare, join(dir, 'prepare'))
   })
+  it('accepts a non-blank canary label and rejects invalid settings', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'rr-config-'))
+    const dir = join(root, '.rowebotic-review')
+    await mkdir(join(dir, 'concerns'), { recursive: true })
+    await writeFile(join(dir, 'concerns', 'bugs.md'), '---\ndescription: Bugs\nwhen: always\n---\nbody')
+    const path = join(dir, 'settings.json')
+    await writeFile(path, JSON.stringify({ canaryLabel: ' Team Nova ' }))
+    assert.equal((await loadProject(root)).canaryLabel, 'Team Nova')
+    for (const canaryLabel of ['', '   ', null, 1, ['team-nova']]) {
+      await writeFile(path, JSON.stringify({ canaryLabel }))
+      await assert.rejects(loadProject(root), /"canaryLabel" must be a non-empty string/)
+    }
+  })
+
   it('loads a security reviewer flag and rejects other values', async () => {
     const root = await mkdtemp(join(tmpdir(), 'rr-config-'))
     const dir = join(root, '.rowebotic-review')

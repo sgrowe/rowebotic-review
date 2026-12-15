@@ -19,6 +19,7 @@ export type ProjectConfig = {
   root: string
   /** gh search qualifiers for `watch`. */
   search: string | undefined
+  canaryLabel?: string
   idleDelay?: (now: number) => number
   concerns: Concern[]
   /** Doc name (file name without `.md`) → text. */
@@ -67,8 +68,11 @@ async function markdownFiles(dir: string): Promise<string[]> {
 export async function loadProject(root: string, dir = join(root, PROJECT_DIR)): Promise<ProjectConfig> {
   const settingsText = await readOptional(join(dir, 'settings.json'))
   if (settingsText === undefined) throw new Error(`Missing ${join(dir, 'settings.json')}; run from the repo root`)
-  const settings = JSON.parse(settingsText) as { search?: unknown; polling?: unknown }
+  const settings = JSON.parse(settingsText) as { search?: unknown; polling?: unknown; canaryLabel?: unknown }
   if (settings.search !== undefined && typeof settings.search !== 'string') throw new Error('settings.json: "search" must be a string')
+  if (settings.canaryLabel !== undefined && (typeof settings.canaryLabel !== 'string' || !settings.canaryLabel.trim())) {
+    throw new Error('settings.json: "canaryLabel" must be a non-empty string')
+  }
 
   const concerns: Concern[] = []
   for (const file of await markdownFiles(join(dir, 'concerns'))) {
@@ -100,6 +104,7 @@ export async function loadProject(root: string, dir = join(root, PROJECT_DIR)): 
   return {
     root,
     search: settings.search,
+    canaryLabel: settings.canaryLabel?.trim(),
     idleDelay: settings.polling === undefined ? undefined : idleSchedule(settings.polling),
     concerns,
     docs,

@@ -27,6 +27,7 @@ export const repoSlug = (repo: Repo) => `${repo.owner}/${repo.name}`
 
 export type PullRequest = {
   number: number
+  labels: { name: string }[]
   title: string
   body: string | null
   html_url: string
