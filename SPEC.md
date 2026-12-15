@@ -114,7 +114,7 @@ Classification, in order:
 
 1. Our abort (the run or agent signal fired) → rethrow, never retry. This is checked after the iterator ends too, because the SDK ends the stream silently on abort.
 2. Idle timeout (no SSE event for 5 minutes, own timer and flag) → transient.
-3. Usage limit: `code` or `type` in `usage_limit_reached | usage_not_included | rate_limit_exceeded` with `resets_at`, on an HTTP 429 body or a stream event → `UsageLimitError { resetsAt }`. `rate_limit_exceeded` without `resets_at` is transient.
+3. HTTP and stream errors with code or type `usage_limit_reached`, `usage_not_included` or `rate_limit_exceeded` raise `UsageLimitError`. A rate limit without `resets_at` stays transient. Treat explicit `scope: "model"` and unscoped `usage_not_included` as limits on the model requested for that turn. Treat all other usage limits as account-wide.
 4. Cybersecurity content flag (the message says "flagged for possible cybersecurity risk", on any error type) → retry once after the first backoff step, then fail with `FatalModelError`. A retry sometimes passes; later ones almost never did, and five retries held a PR's review for about three minutes.
 5. Fatal: `context_length_exceeded`, `invalid_request_error`, `invalid_prompt`, other 4xx → fail.
 6. 401 → force a token refresh and retry once.
@@ -124,7 +124,7 @@ Classification, in order:
 
 Backoff: 5 s, 15 s, 30 s, 60 s, 60 s, each ±20% jitter, then fail. `retry-after-ms` / `retry-after` replaces the backoff step, up to 5 minutes. Every retry writes a `retry` record and a stdout line.
 
-Run-level abort: one run `AbortController`. Agent signals are `AbortSignal.any([run or orchestrator signal, timeout])`. A reviewer that hits `UsageLimitError` or `AuthError` aborts the run, and the error reaches `review` and the watcher (which sleeps until `resetsAt`). Other reviewer failures come back as `{ ok: false, error }` from `wait_reviews()`. When the orchestrator ends (or fails), reviewers still running are aborted and awaited before its sandbox closes.
+Run-level abort: one run `AbortController`. Agent signals are `AbortSignal.any([run or orchestrator signal, timeout])`. A reviewer that hits `UsageLimitError` or `AuthError` aborts the run, and the error reaches `review` and the watcher. Other reviewer failures come back as `{ ok: false, error }` from `wait_reviews()`. When the orchestrator ends (or fails), reviewers still running are aborted and awaited before its sandbox closes.
 
 ## Codemode
 
@@ -205,7 +205,8 @@ Batch scheduling, in-process:
 - Select up to five eligible PRs (larger batches hit Codex 429 rate limits), fetch and prepare once, run reviews concurrently, and await all reviews and cleanup before searching again. Verify submitted reviews against captured head SHAs; new commits arriving during review are allowed.
 - First Rowebotic reviews qualify immediately within the age restrictions. PRs previously reviewed by Rowebotic require an unreviewed head commit at least two minutes old (commit timestamp, not push time).
 - Three-minute cooldown after individual errors only. Sleep 90 seconds when nothing qualifies or a scan/fetch fails.
-- Account failures leave peers running. After the batch settles, `AuthError` stops the watcher; otherwise usage limits sleep until the latest required reset (+1 minute; 1 hour if unknown).
+- After peers finish, `AuthError` stops the watcher. Account-wide limits pause polling until the latest account reset plus one minute. A missing reset time gives a one-hour wait.
+- Model-specific limits use the same timing per model. The watcher checks current labels each scan and skips PRs requiring a paused orchestrator, leaving batch slots open for other PRs. If an optional reviewer needs a paused model, the run stops before posting and that head waits for the model to recover. A new head can be evaluated independently. The watcher never substitutes a different model during a cooldown.
 - The first SIGINT or SIGTERM is a soft stop. There are no new searches, batches, PR launches, orchestrators or reviewers. A `start_review` call then raises and ends that run without posting, because a partial review would mark the head reviewed. A run that is already posting can finish. Work already running continues, and the process exits once it settles. Cloud Run sends SIGKILL about 10 seconds after SIGTERM, so a deploy usually still cuts a batch short. The next revision re-reviews those PRs, and a pending review left behind is flushed once it has been idle for 15 minutes.
 - A second signal aborts the active batch and the watcher. A third exits at once.
 - Cooldowns live in memory only. Run one watcher per repo.

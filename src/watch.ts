@@ -2,9 +2,12 @@
 // the only durable state.
 
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { ModelCaller } from './agent.ts'
 import { AuthError } from './auth.ts'
+import type { ProjectConfig } from './config.ts'
 import { type GitHub, hasRoweboticReview, isSubmittedRoweboticReview, pendingReviewBlocker, type Review, type Repo, type PullRequest } from './github.ts'
-import { UsageLimitError } from './model.ts'
+import { modelSettings, UsageLimitError } from './model.ts'
+import { reviewRouting } from './review.ts'
 
 export const INTERVAL_MS = 3 * 60 * 1000
 export const IDLE_MS = 90_000
@@ -13,18 +16,24 @@ export const MAX_BATCH_SIZE = 5
 export const RECENT_MS = 5 * 24 * 60 * 60 * 1000
 const UNKNOWN_RESET_WAIT_MS = 60 * 60 * 1000
 
+function quotaWait(error: UsageLimitError, now: number): number {
+  return error.resetsAt === undefined ? UNKNOWN_RESET_WAIT_MS : Math.max(0, error.resetsAt - now) + 60_000
+}
+
 export function searchQuery(base: string, now: number): string {
   return `${base} updated:>=${new Date(now - RECENT_MS).toISOString()} sort:created-asc`
 }
 
-export type WaitingPr = { number: number; title?: string; reason: 'Debouncing' | 'Retrying'; at: number }
+export type WaitingPr = { number: number; title?: string; reason: 'Debouncing' | 'Retrying' | 'Model quota'; at: number }
 
 export type WatchDeps = {
   github: Pick<GitHub, 'search' | 'pullRequest' | 'headCommittedAt' | 'reviewsBy' | 'pendingReview'>
   repo: Repo
   login: string
   search: string
-  reviewBatch: (prs: PullRequest[], signal: AbortSignal) => Promise<PromiseSettledResult<{ headSha: string; commentCount: number }>[]>
+  loadProject: () => Promise<ProjectConfig>
+  model: ModelCaller
+  reviewBatch: (prs: PullRequest[], signal: AbortSignal, resources: { project: ProjectConfig; model: ModelCaller }) => Promise<PromiseSettledResult<{ headSha: string; commentCount: number }>[]>
   log: (text: string) => void
   signal: AbortSignal
   /** Soft stop: start no new searches or batches, but let a running batch finish. */
@@ -43,6 +52,9 @@ export class Watcher {
   readonly #waiting = new Map<number, WaitingPr>()
   readonly #unconfirmed = new Map<number, { pr: PullRequest; comments: number }>()
   readonly #staleHeads = new Map<number, string>()
+  readonly #modelLimits = new Map<string, { at: number; error: UsageLimitError }>()
+  // Optional reviewers are only known after the orchestrator requests them.
+  readonly #blockedReviewer = new Map<number, { sha: string; model: string }>()
   readonly #deps: WatchDeps
   readonly #now: () => number
   readonly #sleep: (ms: number, signal: AbortSignal) => Promise<unknown>
@@ -63,6 +75,24 @@ export class Watcher {
     }
   }
 
+  readonly #callModel: ModelCaller = async (req, signal, onRetry) => {
+    const limit = this.#modelLimits.get(modelSettings(req).model)
+    if (limit && limit.at > this.#now()) throw limit.error
+    return this.#deps.model(req, signal, onRetry)
+  }
+
+  #recordModelLimit(model: string, error: UsageLimitError) {
+    const previous = this.#modelLimits.get(model)
+    // An optional reviewer can encounter a cached denial. Don't restart its cooldown.
+    if (previous?.error === error) return
+    const now = this.#now()
+    const at = now + quotaWait(error, now)
+    if (!previous || at > previous.at) {
+      this.#modelLimits.set(model, { at, error })
+      this.#deps.log(`Pausing ${model} until ${new Date(at).toLocaleString()}: ${error.message}`)
+    }
+  }
+
   /** Select and finish one batch before allowing another search. */
   async reviewBatch(): Promise<boolean> {
     const { github, repo, login, log, signal, stopping } = this.#deps
@@ -78,6 +108,14 @@ export class Watcher {
     for (const number of this.#unconfirmed.keys()) {
       if (!candidates.has(number)) this.#unconfirmed.delete(number)
     }
+    for (const [model, limit] of this.#modelLimits) {
+      if (limit.at <= this.#now()) this.#modelLimits.delete(model)
+    }
+    for (const [number, { model }] of this.#blockedReviewer) {
+      if (!candidates.has(number) || !this.#modelLimits.has(model)) this.#blockedReviewer.delete(number)
+    }
+    let project: ProjectConfig | undefined
+    const primaryModel = (pr: PullRequest) => modelSettings(reviewRouting(repo, pr, project?.canaryLabel).orchestrator).model
     const selected: PullRequest[] = []
     const retry = (number: number, error: unknown, title?: string) => {
       log(`PR #${number}: ${error instanceof Error ? error.message : String(error)}. Retrying in 3 minutes.`)
@@ -94,8 +132,9 @@ export class Watcher {
         continue
       }
       this.#waiting.delete(number)
+      let pr: PullRequest
       try {
-        const pr = await github.pullRequest(repo, number)
+        pr = await github.pullRequest(repo, number)
         const committedAt = await github.headCommittedAt(repo, pr.head.sha)
         if (committedAt < cutoff) {
           if (this.#staleHeads.get(number) !== pr.head.sha) {
@@ -117,20 +156,33 @@ export class Watcher {
           this.#waiting.set(number, { number, title: pr.title, reason: 'Debouncing', at: committedAt + DEBOUNCE_MS })
           continue
         }
-        selected.push(pr)
-        if (selected.length === MAX_BATCH_SIZE) break
       } catch (error) {
         if (signal.aborted || error instanceof UsageLimitError || error instanceof AuthError) throw error
         retry(number, error)
+        continue
       }
+      project ??= await this.#deps.loadProject()
+      const blocked = this.#blockedReviewer.get(number)
+      if (blocked && blocked.sha !== pr.head.sha) this.#blockedReviewer.delete(number)
+      const at = Math.max(
+        this.#modelLimits.get(primaryModel(pr))?.at ?? 0,
+        blocked?.sha === pr.head.sha ? this.#modelLimits.get(blocked.model)?.at ?? 0 : 0,
+      )
+      if (at > this.#now()) {
+        this.#waiting.set(number, { number, title: pr.title, reason: 'Model quota', at })
+        continue
+      }
+      selected.push(pr)
+      if (selected.length === MAX_BATCH_SIZE) break
     }
     this.#deps.onWaiting?.([...this.#waiting.values()])
-    if (!selected.length || stopping?.aborted) return false
+    if (!project || !selected.length || stopping?.aborted) return false
     for (const pr of selected) log(`PR #${pr.number}: reviewing ${pr.head.ref} at ${pr.head.sha.slice(0, 7)}.`)
-    const results = await this.#deps.reviewBatch(selected, signal)
+    const results = await this.#deps.reviewBatch(selected, signal, { project, model: this.#callModel })
     signal.throwIfAborted()
     // Stopping: the process is about to exit, and the next revision re-checks every PR.
     if (stopping?.aborted) return true
+    const deferred = new Map<PullRequest, string>()
     const fatal: (UsageLimitError | AuthError)[] = []
     for (const [index, pr] of selected.entries()) {
       try {
@@ -153,9 +205,17 @@ export class Watcher {
         this.nextReviewAt.delete(pr.number)
       } catch (error) {
         if (signal.aborted) throw error
-        if (error instanceof UsageLimitError || error instanceof AuthError) fatal.push(error)
+        if (error instanceof UsageLimitError && error.model) {
+          this.#recordModelLimit(error.model, error)
+          deferred.set(pr, error.model)
+        } else if (error instanceof UsageLimitError || error instanceof AuthError) fatal.push(error)
         else retry(pr.number, error, pr.title)
       }
+    }
+    // Use the latest reset observed for each model across the whole batch.
+    for (const [pr, model] of deferred) {
+      if (model !== primaryModel(pr)) this.#blockedReviewer.set(pr.number, { sha: pr.head.sha, model })
+      this.#waiting.set(pr.number, { number: pr.number, title: pr.title, reason: 'Model quota', at: this.#modelLimits.get(model)!.at })
     }
     this.#deps.onWaiting?.([...this.#waiting.values()])
     const auth = fatal.find(error => error instanceof AuthError)
@@ -185,7 +245,7 @@ export class Watcher {
         if (halt.aborted) return
         if (error instanceof AuthError) throw error
         if (error instanceof UsageLimitError) {
-          const wait = error.resetsAt ? Math.max(0, error.resetsAt - this.#now()) + 60_000 : UNKNOWN_RESET_WAIT_MS
+          const wait = quotaWait(error, this.#now())
           const nextPollAt = this.#now() + wait
           onStatus?.({ phase: 'quota wait', at: this.#now(), nextPollAt })
           log(`Usage limit reached: ${error.message}. Sleeping until ${new Date(nextPollAt).toLocaleString()}.`)

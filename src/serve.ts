@@ -217,12 +217,14 @@ export async function serve(log: (line: string) => void, signal: AbortSignal, st
               status.nextPollAt = nextPollAt
               status.prs = []
             },
-            reviewBatch: async (prs, batchSignal) => {
+            loadProject: async () => project,
+            model,
+            reviewBatch: async (prs, batchSignal, resources) => {
               status.prs = prs.map(pr => ({
                 number: pr.number, title: pr.title,
               }))
               return reviewBatch({
-                root, project, prs, model, strictPrepare: true, print: log,
+                root, prs, ...resources, strictPrepare: true, print: log,
                 signal: batchSignal, stopping, onTranscript: archive.track,
                 onStage: phase => { status.phase = phase },
               })

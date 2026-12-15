@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import type { ModelCaller } from '../src/agent.ts'
 import { STALE_PENDING_MS, type PullRequest, type Review } from '../src/github.ts'
 import { AuthError } from '../src/auth.ts'
 import { UsageLimitError } from '../src/model.ts'
@@ -7,7 +8,7 @@ import { IDLE_MS, INTERVAL_MS, RECENT_MS, searchQuery, type WaitingPr, Watcher }
 
 const NOW = Date.parse('2026-11-05T12:00:00Z')
 
-type FakePr = { sha: string; committedAt: number; reviews: Review[]; pendingAt?: number }
+type FakePr = { sha: string; committedAt: number; reviews: Review[]; pendingAt?: number; canary?: boolean }
 
 function fake(prs: Record<number, FakePr>, order: number[]) {
   const controller = new AbortController()
@@ -27,7 +28,9 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
       searches.push(query)
       return order
     },
-    pullRequest: async (_repo: unknown, number: number) => ({ number, head: { ref: `branch-${number}`, sha: prs[number]!.sha } }) as PullRequest,
+    pullRequest: async (_repo: unknown, number: number) => ({
+      number, labels: prs[number]!.canary ? [{ name: 'TRIAL' }] : [], head: { ref: `branch-${number}`, sha: prs[number]!.sha },
+    }) as PullRequest,
     headCommittedAt: async (_repo: unknown, sha: string) => Object.values(prs).find(pr => pr.sha === sha)!.committedAt,
     reviewsBy: async (_repo: unknown, number: number) => {
       reviewCalls.push(`reviews ${number}`)
@@ -41,15 +44,17 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
   const submit = (number: number, body = '**🤖 Rowebotic Review ✨**\n\nNo issues found.') => {
     prs[number]!.reviews.push({ id: 1, user: { login: 'me' }, state: 'COMMENTED', body, submitted_at: new Date(now).toISOString(), commit_id: prs[number]!.sha, html_url: '' })
   }
-  let onReview: (number: number) => Promise<void> | void = submit
+  let onReview: (number: number, model: ModelCaller) => Promise<void> | void = number => submit(number)
   const watcher = new Watcher({
     github,
     repo: { owner: 'o', name: 'r' },
     login: 'me',
     search: 'label:x draft:false',
-    reviewBatch: async selected => Promise.allSettled(selected.map(async pr => {
+    loadProject: async () => ({ root: '.', canaryLabel: 'trial', search: undefined, docs: new Map(), instructions: '', concerns: [], prepare: undefined }),
+    model: async () => { throw new Error('unexpected model call') },
+    reviewBatch: async (selected, _signal, { model }) => Promise.allSettled(selected.map(async pr => {
       reviewed.push(pr.number)
-      await onReview(pr.number)
+      await onReview(pr.number, model)
       return { headSha: pr.head.sha, commentCount: 0 }
     })),
     onWaiting: prs => { waiting = prs },
@@ -75,7 +80,7 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
     reviewCalls,
     logs,
     setNow: (t: number) => (now = t),
-    setOnReview: (fn: (number: number) => Promise<void> | void) => (onReview = fn),
+    setOnReview: (fn: typeof onReview) => (onReview = fn),
     submit,
   }
 }
@@ -250,6 +255,90 @@ it('waits for peers before surfacing a usage limit', async () => {
   release()
   await assert.rejects(pending, UsageLimitError)
   assert.ok(t.logs.some(line => line.includes('PR #2: current head has been reviewed')))
+})
+
+describe('model cooldowns', () => {
+  it('continues past blocked canaries to queued Sol PRs during an unknown-reset wait', async () => {
+    const order = [1, 2, 3, 4, 5, 6, 7]
+    const prs = Object.fromEntries(order.map(n => [n, { sha: String(n), committedAt: recent, reviews: [], canary: n === 1 || n === 6 }]))
+    const t = fake(prs, order)
+    t.setOnReview(n => {
+      if (prs[n]!.canary) throw new UsageLimitError('usage_not_included', undefined, 'gpt-6.3-astra')
+      t.submit(n)
+    })
+    await t.watcher.run()
+    assert.deepEqual(t.reviewed, [1, 2, 3, 4, 5, 7])
+    assert.deepEqual(t.sleeps, [IDLE_MS])
+    assert.deepEqual(t.waiting.map(w => [w.number, w.reason, w.at]), [
+      [1, 'Model quota', NOW + 3_600_000], [6, 'Model quota', NOW + 3_600_000],
+    ])
+  })
+
+  it('respects the latest reset for each model and reroutes a relabelled PR immediately', async () => {
+    const prs = {
+      1: { sha: 'a', committedAt: recent, reviews: [], canary: false },
+      2: { sha: 'b', committedAt: recent, reviews: [], canary: false },
+      3: { sha: 'c', committedAt: recent, reviews: [], canary: true },
+    }
+    const t = fake(prs, [1, 2, 3])
+    t.setOnReview(n => {
+      if (n === 3) t.submit(n)
+      else throw new UsageLimitError('limited', NOW + n * 1000, 'gpt-6.1-sol')
+    })
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.waiting.map(w => w.at), [NOW + 62_000, NOW + 62_000])
+    t.setOnReview(n => t.submit(n))
+    prs[1].canary = true
+    t.setNow(NOW + 61_999)
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.reviewed, [1, 2, 3, 1])
+    t.setNow(NOW + 62_000)
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.reviewed, [1, 2, 3, 1, 2])
+    assert.deepEqual(t.waiting, [])
+  })
+
+  it('keeps the global wait independent of a longer model wait in the same batch', async () => {
+    const t = fake({ 1: { sha: 'a', committedAt: recent, reviews: [], canary: true }, 2: { sha: 'b', committedAt: recent, reviews: [] } }, [1, 2])
+    t.setOnReview(n => {
+      if (n === 1) throw new UsageLimitError('missing entitlement', undefined, 'gpt-6.3-astra')
+      throw new UsageLimitError('account', NOW + 1000)
+    })
+    await t.watcher.run()
+    assert.deepEqual(t.sleeps, [61_000])
+    assert.equal(t.waiting[0]?.at, NOW + 3_600_000)
+  })
+
+  it('holds heads needing Daybreak without retrying the provider or extending the wait', async () => {
+    const order = [1]
+    const prs = {
+      1: { sha: 'a', committedAt: recent, reviews: [], canary: true },
+      2: { sha: 'b', committedAt: recent, reviews: [] },
+      3: { sha: 'c', committedAt: recent, reviews: [], canary: true },
+    }
+    const t = fake(prs, order)
+    t.setOnReview(() => { throw new UsageLimitError('security', undefined, 'gpt-6-sol') })
+    await t.watcher.reviewBatch()
+    t.setNow(NOW + 120_000)
+    order.push(2, 3)
+    t.setOnReview(async (n, model) => {
+      if (n === 2) {
+        await model({ security: true, instructions: '', tools: [], textFormat: {}, promptCacheKey: '', sessionId: '', input: [] },
+          t.controller.signal, undefined)
+      }
+      t.submit(n)
+    })
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.reviewed, [1, 2, 3])
+    assert.deepEqual(t.waiting.map(w => [w.number, w.at]), [[1, NOW + 3_600_000], [2, NOW + 3_600_000]])
+    prs[1].sha = 'new'
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.reviewed, [1, 2, 3, 1])
+    t.setNow(NOW + 3_600_000)
+    t.setOnReview(n => t.submit(n))
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.reviewed, [1, 2, 3, 1, 2])
+  })
 })
 
 it('sleeps 90 seconds after an empty scan', async () => {
