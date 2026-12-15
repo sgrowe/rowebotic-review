@@ -53,6 +53,7 @@ export class Watcher {
   readonly #unconfirmed = new Map<number, { pr: PullRequest; comments: number }>()
   readonly #staleHeads = new Map<number, string>()
   readonly #modelLimits = new Map<string, { at: number; error: UsageLimitError }>()
+  readonly #recordedLimits = new WeakSet<UsageLimitError>()
   // Optional reviewers are only known after the orchestrator requests them.
   readonly #blockedReviewer = new Map<number, { sha: string; model: string }>()
   readonly #deps: WatchDeps
@@ -78,13 +79,20 @@ export class Watcher {
   readonly #callModel: ModelCaller = async (req, signal, onRetry) => {
     const limit = this.#modelLimits.get(modelSettings(req).model)
     if (limit && limit.at > this.#now()) throw limit.error
-    return this.#deps.model(req, signal, onRetry)
+    try {
+      return await this.#deps.model(req, signal, onRetry)
+    } catch (error) {
+      // Other PRs can request this model before the batch settles.
+      if (error instanceof UsageLimitError && error.model) this.#recordModelLimit(error.model, error)
+      throw error
+    }
   }
 
   #recordModelLimit(model: string, error: UsageLimitError) {
     const previous = this.#modelLimits.get(model)
-    // An optional reviewer can encounter a cached denial. Don't restart its cooldown.
-    if (previous?.error === error) return
+    // Batch results can replay a cached denial even after a new limit has replaced it.
+    if (previous && this.#recordedLimits.has(error)) return
+    this.#recordedLimits.add(error)
     const now = this.#now()
     const at = now + quotaWait(error, now)
     if (!previous || at > previous.at) {

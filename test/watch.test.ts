@@ -10,7 +10,7 @@ const NOW = Date.parse('2026-11-05T12:00:00Z')
 
 type FakePr = { sha: string; committedAt: number; reviews: Review[]; pendingAt?: number; canary?: boolean }
 
-function fake(prs: Record<number, FakePr>, order: number[]) {
+function fake(prs: Record<number, FakePr>, order: number[], provider?: ModelCaller) {
   const controller = new AbortController()
   const stopping = new AbortController()
   const sleeps: number[] = []
@@ -51,7 +51,7 @@ function fake(prs: Record<number, FakePr>, order: number[]) {
     login: 'me',
     search: 'label:x draft:false',
     loadProject: async () => ({ root: '.', canaryLabel: 'trial', search: undefined, docs: new Map(), instructions: '', concerns: [], prepare: undefined }),
-    model: async () => { throw new Error('unexpected model call') },
+    model: provider ?? (async () => { throw new Error('unexpected model call') }),
     reviewBatch: async (selected, _signal, { model }) => Promise.allSettled(selected.map(async pr => {
       reviewed.push(pr.number)
       await onReview(pr.number, model)
@@ -258,6 +258,55 @@ it('waits for peers before surfacing a usage limit', async () => {
 })
 
 describe('model cooldowns', () => {
+  const securityRequest = { security: true, instructions: '', tools: [], textFormat: {}, promptCacheKey: '', sessionId: '', input: [] }
+
+  it('blocks later calls to a denied model within the same batch', async () => {
+    let calls = 0
+    const t = fake({ 1: { sha: 'a', committedAt: recent, reviews: [] }, 2: { sha: 'b', committedAt: recent, reviews: [] } }, [1, 2], async () => {
+      calls++
+      throw new UsageLimitError('security', undefined, 'gpt-6-sol')
+    })
+    const first = Promise.withResolvers<void>()
+    t.setOnReview(async (n, model) => {
+      if (n === 2) await first.promise
+      try {
+        await model(securityRequest, t.controller.signal, undefined)
+      } finally {
+        first.resolve()
+      }
+    })
+    await t.watcher.reviewBatch()
+    assert.equal(calls, 1)
+    assert.deepEqual(t.waiting.map(w => w.at), [NOW + 3_600_000, NOW + 3_600_000])
+  })
+
+  it('does not renew an expired denial when a later selected PR returns the cached error', async () => {
+    const order = [1]
+    const expiry = NOW + 3_600_000
+    const prs = Object.fromEntries([1, 2, 3].map(n => [n, { sha: String(n), committedAt: recent, reviews: [] }]))
+    const t = fake(prs, order, async () => {
+      throw new UsageLimitError('new limit', expiry + 300_000, 'gpt-6-sol')
+    })
+    t.setOnReview(() => { throw new UsageLimitError('initial denial', undefined, 'gpt-6-sol') })
+    await t.watcher.reviewBatch()
+    order.splice(0, 1, 2, 3)
+    t.setNow(expiry - 1)
+    const cached = Promise.withResolvers<void>()
+    t.setOnReview(async (n, model) => {
+      if (n === 2) {
+        await cached.promise
+        t.setNow(expiry)
+      }
+      try {
+        await model(securityRequest, t.controller.signal, undefined)
+      } finally {
+        cached.resolve()
+      }
+    })
+    await t.watcher.reviewBatch()
+    assert.deepEqual(t.waiting.map(w => w.at), [expiry + 360_000, expiry + 360_000])
+  })
+
   it('continues past blocked canaries to queued Sol PRs during an unknown-reset wait', async () => {
     const order = [1, 2, 3, 4, 5, 6, 7]
     const prs = Object.fromEntries(order.map(n => [n, { sha: String(n), committedAt: recent, reviews: [], canary: n === 1 || n === 6 }]))
@@ -323,8 +372,7 @@ describe('model cooldowns', () => {
     order.push(2, 3)
     t.setOnReview(async (n, model) => {
       if (n === 2) {
-        await model({ security: true, instructions: '', tools: [], textFormat: {}, promptCacheKey: '', sessionId: '', input: [] },
-          t.controller.signal, undefined)
+        await model(securityRequest, t.controller.signal, undefined)
       }
       t.submit(n)
     })
