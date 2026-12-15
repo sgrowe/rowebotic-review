@@ -94,13 +94,15 @@ export class FatalModelError extends Error {
   override name = 'FatalModelError'
 }
 
-/** ChatGPT plan usage limit. The run stops; the watcher waits until `resetsAt`. */
+/** An absent model means the limit applies to the entire account. */
 export class UsageLimitError extends Error {
   override name = 'UsageLimitError'
   readonly resetsAt: number | undefined
-  constructor(message: string, resetsAt: number | undefined) {
+  readonly model?: string
+  constructor(message: string, resetsAt: number | undefined, model?: string) {
     super(message)
     this.resetsAt = resetsAt
+    this.model = model
   }
 }
 
@@ -111,7 +113,7 @@ const FATAL_CODES = new Set([
 ])
 
 /** Finds a usage limit in an error body/event: `{code|type, resets_at}` at any nesting of `error`. */
-export function usageLimitFrom(body: unknown): UsageLimitError | undefined {
+export function usageLimitFrom(body: unknown, requestedModel?: string): UsageLimitError | undefined {
   let current = body as Item | undefined
   for (let depth = 0; current && typeof current === 'object' && depth < 4; depth++) {
     const code = current.code ?? current.type
@@ -120,7 +122,9 @@ export function usageLimitFrom(body: unknown): UsageLimitError | undefined {
       const hasReset = Number.isFinite(resetsAt) && resetsAt > 0
       // A plain rate limit without a reset time is transient.
       if (code === 'rate_limit_exceeded' && !hasReset) return undefined
-      return new UsageLimitError(String(current.message ?? code), hasReset ? resetsAt * 1000 : undefined)
+      // A missing entitlement concerns the requested model. Keep ambiguous quota limits global.
+      const modelOnly = current.scope === 'model' || (current.scope == null && code === 'usage_not_included')
+      return new UsageLimitError(String(current.message ?? code), hasReset ? resetsAt * 1000 : undefined, modelOnly ? requestedModel : undefined)
     }
     current = current.error ?? current.response?.error
   }
@@ -168,7 +172,7 @@ function message(error: unknown): string {
 }
 
 /** `aborted`: our run/agent signal fired, so never retry. */
-export function classify(error: unknown, aborted: boolean): Classified {
+export function classify(error: unknown, aborted: boolean, requestedModel?: string): Classified {
   if (aborted) return { kind: 'abort' }
   if (error instanceof UsageLimitError) return { kind: 'usage_limit', error }
   if (CONTENT_FLAG.test(message(error))) return { kind: 'content_flag', message: message(error) }
@@ -182,7 +186,7 @@ export function classify(error: unknown, aborted: boolean): Classified {
   if (error instanceof APIConnectionError) return { kind: 'transient', message: message(error) }
   if (error instanceof APIError) {
     const body = error.error
-    const limit = usageLimitFrom(body)
+    const limit = usageLimitFrom(body, requestedModel)
     if (limit) return { kind: 'usage_limit', error: limit }
     const code = errorCode(body) ?? error.code ?? error.type ?? undefined
     if (code && FATAL_CODES.has(code)) return { kind: 'fatal', message: message(error) }
@@ -269,14 +273,14 @@ export async function streamOnce(client: OpenAI, req: AgentRequest, signal: Abor
         }
         case 'response.failed': {
           const error = event.response?.error
-          const limit = usageLimitFrom(event)
+          const limit = usageLimitFrom(event, body.model)
           if (limit) throw limit
           const text = `response failed: ${error?.code ?? ''} ${error?.message ?? JSON.stringify(event.response?.error ?? {})}`
           if (error?.code && FATAL_CODES.has(error.code)) throw new FatalModelError(text)
           throw new TransientModelError(text)
         }
         case 'error': {
-          const limit = usageLimitFrom(event)
+          const limit = usageLimitFrom(event, body.model)
           if (limit) throw limit
           const code = errorCode(event)
           const text = `stream error: ${code ?? ''} ${event.message ?? event.error?.message ?? JSON.stringify(event)}`
@@ -343,7 +347,7 @@ export async function callModel(client: OpenAI, req: AgentRequest, options: Call
     try {
       return await streamOnce(client, req, options.signal, options.idleMs)
     } catch (error) {
-      const classified = classify(error, options.signal.aborted)
+      const classified = classify(error, options.signal.aborted, modelSettings(req).model)
       switch (classified.kind) {
         case 'abort':
           throw options.signal.reason ?? error

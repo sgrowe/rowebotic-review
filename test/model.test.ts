@@ -85,12 +85,12 @@ const request: AgentRequest = {
   input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }],
 }
 
-async function run(responders: Responder[], extra: { signal?: AbortSignal; idleMs?: number; tokens?: FakeTokens; security?: boolean } = {}) {
+async function run(responders: Responder[], extra: { signal?: AbortSignal; idleMs?: number; tokens?: FakeTokens; security?: boolean; canary?: boolean } = {}) {
   const tokens = extra.tokens ?? new FakeTokens()
   const fake = fakeFetch(responders)
   const client = createClient(tokens, fake.fetch)
   const retries: { kind: string; delayMs: number; error: string }[] = []
-  const promise = callModel(client, { ...request, security: extra.security }, {
+  const promise = callModel(client, { ...request, security: extra.security, canary: extra.canary }, {
     signal: extra.signal ?? new AbortController().signal,
     tokens,
     backoffMs: [1, 1, 1, 1, 1],
@@ -266,6 +266,30 @@ describe('callModel', () => {
     await promise
     assert.equal(retries.length, 1)
     assert.match(retries[0]!.error, /no stream event/)
+  })
+
+  it('isolates a missing model entitlement and keeps account limits global on HTTP errors', async () => {
+    for (const [error, model] of [
+      [{ type: 'usage_not_included' }, 'gpt-6.3-astra'],
+      [{ type: 'usage_not_included', scope: 'account' }, undefined],
+      [{ type: 'usage_limit_reached', model: 'gpt-6.3-astra' }, undefined],
+    ] as const) {
+      const limit = () => new Response(JSON.stringify({ error }), { status: 429 })
+      const { promise, retries } = await run([limit], { canary: true })
+      await assert.rejects(promise, (err: unknown) => err instanceof UsageLimitError && err.model === model)
+      assert.deepEqual(retries, [])
+    }
+  })
+
+  it('uses the actual requested model for streamed quota errors, including security overrides', async () => {
+    for (const event of [
+      { type: 'response.failed', response: { error: { code: 'usage_not_included', resets_at: 123 } } },
+      { type: 'error', error: { code: 'rate_limit_exceeded', scope: 'model', resets_at: 123 } },
+    ]) {
+      const limit = () => new Response(sse([event]), { headers: sseHeaders })
+      const { promise } = await run([limit], { security: true, canary: true })
+      await assert.rejects(promise, (err: unknown) => err instanceof UsageLimitError && err.model === 'gpt-6-sol' && err.resetsAt === 123_000)
+    }
   })
 
   it('throws UsageLimitError on a 429 usage-limit body without retrying', async () => {
