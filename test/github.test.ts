@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { lastReviewedHead, pendingReviewBlocker, pendingReviewFrom, type PendingReviewPage, type Review, STALE_PENDING_MS } from '../src/github.ts'
+import { INTERRUPTED_REVIEW_BODY, lastReviewedHead, pendingReviewBlocker, pendingReviewFrom, type PendingReviewPage, type Review, STALE_PENDING_MS } from '../src/github.ts'
 
 describe('lastReviewedHead', () => {
   const heading = '**🤖 Rowebotic Review ✨**'
@@ -21,7 +21,8 @@ describe('lastReviewedHead', () => {
     const ignored = [
       { ...later, body: `${later.body}\n\nReview incomplete: bugs failed — timeout.` },
       { ...later, body: `${heading}\n\nNo issues found in the completed checks.` },
-      { ...later, body: 'Comments from an interrupted review.' },
+      { ...later, body: INTERRUPTED_REVIEW_BODY },
+      { ...later, body: `${later.body}\n\n${INTERRUPTED_REVIEW_BODY}\n` },
       { ...later, state: 'PENDING' }, { ...later, submitted_at: null }, { ...later, state: 'DISMISSED' },
       { ...later, user: { login: 'another' } }, { ...later, commit_id: '' },
     ]

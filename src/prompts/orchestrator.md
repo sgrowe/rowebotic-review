@@ -68,7 +68,7 @@ Verify findings yourself; do not start another reviewer to do it. A later review
 - Compare each verified finding with earlier comments that flag an issue or ask for a change: review threads and top-level conversation comments from people, Cursor or earlier AI reviews. Ignore other bots.
   - A finding **matches** a comment when both describe the same specific defect. A comment about a broad area is not a match.
   - A comment is **open** when nobody has answered it: a thread that is unresolved with no replies, or a top-level comment that no later comment responds to.
-  - A finding that matches an open comment is a **remaining issue**, linked to that comment. Don't post it again or count it as a new finding. A finding that matches only comments that aren't open is dropped. Any other finding is new.
+  - A finding that matches an open comment is a **remaining issue**, linked to that comment. Don't post it again or count it as a new finding. Drop findings that match only answered or resolved comments, except when you verify the defect was absent at `since` and the update reintroduced it at `to`. Treat that regression and findings without a match as new.
   - Earlier AI review bodies and older standalone AI comments, headed **🤖 Rowebotic Review ✨** or **From AI ✨**, are never open. Identify them by heading, not author, because AI reviews are posted from the operator's account. Ignore their `Remaining unresolved issues` section when matching, otherwise a listed issue would hide itself on the next run.
   - When two comments appear to describe the same defect, check whether one fix addresses both. Avoid repeating the same request in different words.
 

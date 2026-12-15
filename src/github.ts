@@ -240,6 +240,7 @@ export function lastReviewedHead(reviews: Review[], login: string): string | und
     review.user?.login.toLowerCase() === login.toLowerCase()
     && isSubmittedRoweboticReview(review)
     && (review.state === 'COMMENTED' || review.state === 'APPROVED')
+    && !review.body.trimEnd().endsWith(INTERRUPTED_REVIEW_BODY)
     && !/Review incomplete:|in the completed checks\./i.test(review.body)
     && /^[0-9a-f]{40}$/.test(review.commit_id),
   )
