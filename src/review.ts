@@ -13,7 +13,7 @@ import { buildStubs, CodeMode, createPool, type HostFunction, mcpHostFunctions }
 import { type Concern, loadProject, type ProjectConfig } from './config.ts'
 import { fetchContext, GitHub, pendingReviewBlocker, type Repo, type PullRequest, repoSlug, run } from './github.ts'
 import { closeServers, type McpServers, startServers } from './mcp.ts'
-import { createClient, type Item, MODEL, REASONING_EFFORT, UsageLimitError } from './model.ts'
+import { createClient, type Item, modelSettings, REASONING_EFFORT, UsageLimitError } from './model.ts'
 import { Transcript } from './transcript.ts'
 import { runHook } from './hooks.ts'
 
@@ -635,6 +635,23 @@ export async function reviewBatch(options: {
   return results
 }
 
+export function reviewRouting(repo: Repo, pr: Pick<PullRequest, 'labels'>, canaryLabel?: string) {
+  const label = canaryLabel?.toLowerCase()
+  const canary = label !== undefined && pr.labels.some(({ name }) => name.toLowerCase() === label)
+  const base = repoSlug(repo).slice(0, 48)
+  // Keep the longest key within 64 characters and preserve existing Sol and Daybreak keys.
+  const key = canary ? `${base.slice(0, 64 - ':astra:orchestrator'.length)}:astra` : base
+  return {
+    canary,
+    orchestrator: { canary, promptCacheKey: `${key}:orchestrator` },
+    reviewer: (security = false) => ({
+      canary,
+      security,
+      promptCacheKey: security ? `${base}:reviewer:blue` : `${key}:reviewer`,
+    }),
+  }
+}
+
 export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
   const print = options.print ?? (line => console.log(line))
   const project = options.prepared?.project ?? await loadProject(options.root)
@@ -643,10 +660,13 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
   const pr = options.prepared?.pr ?? await github.pullRequest(repo, options.prNumber)
   if (pr.head.repo?.full_name !== repoSlug(repo)) throw new Error(`PR #${pr.number} is from a fork (${pr.head.repo?.full_name}); forks are not supported`)
 
+  const routing = reviewRouting(repo, pr, project.canaryLabel)
+  const { model: modelName } = modelSettings(routing.orchestrator)
   const runId = randomUUID().slice(0, 8)
   const transcript = new Transcript(transcriptFile(repo, pr.number, runId), print)
   const log = (text: string) => transcript.log('run', text)
   log(`reviewing ${repoSlug(repo)}#${pr.number} ${pr.title} (${pr.head.sha.slice(0, 7)})`)
+  if (routing.canary) log(`canary PR using ${modelName}`)
 
   const runController = new AbortController()
   const runSignal = AbortSignal.any([options.signal, runController.signal])
@@ -662,7 +682,8 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
     pr: pr.number,
     headSha: pr.head.sha,
     runId,
-    model: MODEL,
+    canary: routing.canary,
+    model: modelName,
     reasoningEffort: REASONING_EFFORT,
     ...(options.prepared ? { batchId: options.prepared.batchId, batchSize: options.prepared.batchSize, poolCapacity: options.prepared.poolCapacity } : {}),
   })
@@ -702,7 +723,6 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
       ...projectSection(project),
     ])
 
-    const keyBase = repoSlug(repo).slice(0, 48)
     const reviewRunner = createReviewRunner({
       concerns: project.concerns,
       timeoutMs: CHILD_TIMEOUT_MS,
@@ -717,9 +737,8 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
             {
               id,
               role: 'reviewer',
-              security: concern.security,
+              ...routing.reviewer(concern.security),
               instructions: reviewerInstructions,
-              promptCacheKey: concern.security ? `${keyBase}:reviewer:blue` : `${keyBase}:reviewer`,
               textFormat: reviewerFormat,
               firstMessage,
               codemode,
@@ -785,7 +804,7 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
           id: 'orchestrator',
           role: 'orchestrator',
           instructions: orchestratorInstructions,
-          promptCacheKey: `${keyBase}:orchestrator`,
+          ...routing.orchestrator,
           textFormat: orchestratorFormat,
           firstMessage,
           codemode: orchestratorCodemode,

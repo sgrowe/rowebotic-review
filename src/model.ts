@@ -5,7 +5,6 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import OpenAI, { APIConnectionError, APIError, APIUserAbortError } from 'openai'
 import { AuthError, type TokenStore } from './auth.ts'
 
-export const MODEL = 'gpt-6.1-sol'
 export const REASONING_EFFORT = 'high'
 export const CODEX_BASE_URL = 'https://chatgpt.com/backend-api/codex'
 export const IDLE_TIMEOUT_MS = 5 * 60 * 1000
@@ -19,6 +18,7 @@ export type Usage = { input: number; cached: number; output: number; reasoning: 
 export type AgentRequest = {
   instructions: string
   security?: boolean
+  canary?: boolean
   tools: Item[]
   textFormat: Item
   promptCacheKey: string
@@ -38,15 +38,15 @@ export type ModelResponse = {
   status: string | undefined
 }
 
-export function modelSettings(security = false) {
+export function modelSettings({ security, canary }: Pick<AgentRequest, 'security' | 'canary'>) {
   return security
     ? { model: 'gpt-6-sol', access_programs: { cyber: 'daybreak_blue' } }
-    : { model: MODEL }
+    : { model: canary ? 'gpt-6.3-astra' : 'gpt-6.1-sol' }
 }
 
 export function requestBody(req: AgentRequest): Item {
   return {
-    ...modelSettings(req.security),
+    ...modelSettings(req),
     // The model caches reusable instructions when they start the input prefix.
     input: [
       { role: 'developer', content: [{ type: 'input_text', text: req.instructions }] },

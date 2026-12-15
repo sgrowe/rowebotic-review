@@ -27,6 +27,7 @@ export type AgentSpec = {
   id: string
   role: AgentRole
   security?: boolean
+  canary?: boolean
   instructions: string
   promptCacheKey: string
   /** `text.format` json_schema. */
@@ -100,7 +101,7 @@ export async function runAgent(spec: AgentSpec, deps: AgentDeps): Promise<unknow
     spec.onFirstResponse?.()
   }
 
-  const settings = modelSettings(spec.security)
+  const settings = modelSettings(spec)
   if (settings.access_programs) transcript.log(spec.id, `using ${settings.model} with Daybreak Blue`)
   transcript.addAgent(spec.id, spec.role)
   transcript.write('agent_start', spec.id, {
@@ -124,6 +125,7 @@ export async function runAgent(spec: AgentSpec, deps: AgentDeps): Promise<unknow
           {
             instructions: spec.instructions,
             security: spec.security,
+            canary: spec.canary,
             tools,
             textFormat: spec.textFormat,
             promptCacheKey: spec.promptCacheKey,

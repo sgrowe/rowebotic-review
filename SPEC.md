@@ -38,7 +38,7 @@ Run `npm run install-locally` to install and link the tool. Node 24 runs the `.t
 
 ## Model and transport
 
-- The orchestrator and ordinary reviewers use `gpt-6.1-sol`. A concern can set `security: true` in its frontmatter to use `gpt-6-sol` with Daybreak Blue on each reviewer turn. All agents use `high` reasoning effort. A provider access error is reported as a failure of the affected reviewer.
+- The orchestrator and ordinary reviewers use `gpt-6.1-sol` by default and `gpt-6.3-astra` on canary PRs. A concern with `security: true` in its frontmatter always uses `gpt-6-sol` with Daybreak Blue on each reviewer turn, including on canaries. All agents use `high` reasoning effort. A provider access error is reported as a failure of the affected reviewer.
 - ChatGPT subscription through the Codex backend: `openai` SDK with `baseURL: https://chatgpt.com/backend-api/codex`.
 - HTTP SSE through the raw `client.responses.create({ stream: true })`. Not `responses.stream()`: its strict event checks turn Codex quirks into errors. No WebSocket.
 - Stateless: `store: false` and the full input on every request.
@@ -77,7 +77,7 @@ Rules, per agent:
 - Output items are collected from `response.output_item.done` events by `output_index` and appended verbatim, including encrypted reasoning. Codex sends an **empty** `response.completed.output` (seen in the spike), so `completed.output` is used only as a fallback when nothing streamed, and to fill missing `encrypted_content`.
 - `response.completed` or `response.done` ends a response.
 
-Cache keys (≤ 64 characters): `<owner/repo>:orchestrator`, `<owner/repo>:reviewer` and `<owner/repo>:reviewer:blue`. Reviewers using the same model share a cache key. The `session-id` header is set to that cache key: Codex uses it for routing, and with a per-agent `session-id` a staggered reviewer's first request never hit its sibling's cache (0/6 in spike 5, against 5/6 with `session-id` = cache key).
+Sol uses `<owner/repo>:orchestrator` and `<owner/repo>:reviewer`. Astra inserts `:astra` before the role. Security reviewers always share `<owner/repo>:reviewer:blue`. The repository prefix is truncated to keep keys within 64 characters. Codex uses the cache key as the `session-id` header for routing. With a per-agent `session-id` a staggered reviewer's first request never hit its sibling's cache (0/6 in spike 5, against 5/6 with `session-id` = cache key).
 
 **Staggered start**: the first reviewer for each model starts at once. Reviewers using that model wait until its first response completes or fails, so their first request can read its cached instructions prefix. A reviewer's 20-minute timer starts after the wait.
 
@@ -185,11 +185,13 @@ In the reviewed repo, under `.rowebotic-review/`:
 
 | Path                 | Role                                                                                                                   |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `settings.json`      | `{ "search": "<gh search qualifiers>" }`, used by `watch`                                                             |
+| `settings.json`      | `search` and `polling` configure the watcher. Optional `canaryLabel` selects canary PRs for both `review` and `watch`. |
 | `concerns/<name>.md` | Frontmatter `description` and `when` (single-line values). Body = the reviewer's instructions. The list of concerns, with `description` and `when`, goes in the orchestrator's instructions. |
 | `docs/<name>.md`     | Reference documents, read with `read_doc(name=...)`                                                                    |
 | `instructions.md`    | Optional. Appended to both agents' instructions                                                                        |
 | `prepare`            | Optional executable, run after `jj git fetch`. Failure warns and continues                                             |
+
+Set `"canaryLabel": "team-nova"` to mark PRs with that GitHub label as canaries. The setting must be a non-empty string. Omit it to disable canaries. Each run checks the fetched PR labels once, matching the full label name case-insensitively. The setting leaves watcher eligibility unchanged. Adding the label alone does not trigger another review of an already reviewed head.
 
 `PGDATABASE` is inherited from the environment. Start `watch` from a shell where it is set. The watcher warns when it is missing.
 
@@ -216,7 +218,7 @@ One file per run: `~/.rowebotic-review/sessions/<ISO ts>_<owner>-<repo>_pr<N>_<r
 
 | Type          | Contents                                                                         |
 | ------------- | -------------------------------------------------------------------------------- |
-| `run_start`   | repo, PR, head SHA, run id, model, reasoning effort                              |
+| `run_start`   | repo, PR, head SHA, run id, canary flag, orchestrator model, reasoning effort    |
 | `agent_start` | role, model, access program when set, instructions hash and length, cache key, session id, tool names            |
 | `request`     | the new input items only (first message, tool outputs, nudges)                    |
 | `response`    | output items, usage, hit rate, duration, gap, cache key, session id, request id   |

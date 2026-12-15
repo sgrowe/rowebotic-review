@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, it } from 'node:test'
 import { AgentOutputError, type ModelCaller, NUDGE, runAgent } from '../src/agent.ts'
 import { requestBody, type AgentRequest, type Item, type ModelResponse } from '../src/model.ts'
+import { reviewRouting, runBatch } from '../src/review.ts'
 import { Transcript } from '../src/transcript.ts'
 
 function response(output: Item[], input: number, cached: number): ModelResponse {
@@ -85,6 +86,52 @@ describe('runAgent', () => {
     for (const type of ['agent_start', 'request', 'response', 'code_exec', 'cache_miss', 'agent_end']) assert.ok(types.includes(type), type)
     const totals = t.transcript.totals('bugs')
     assert.deepEqual([totals.turns, totals.input, totals.first.input, totals.later.input], [3, 6000, 1000, 5000])
+  })
+
+  it('keeps model, session and transcript routing per PR in a mixed batch', async () => {
+    const prs = [{ labels: [{ name: 'other' }, { name: 'TEAM-NOVA' }] }, { labels: [{ name: 'team-nova-extra' }] }]
+    const repo = { owner: 'o', name: 'r' }
+    assert.equal(reviewRouting(repo, prs[0]!).canary, false)
+    assert.equal(reviewRouting(repo, { labels: [] }, 'team-nova').canary, false)
+    const results = await runBatch(prs, {
+      wait: async () => {},
+      prepare: async () => {},
+      start: async () => {},
+      close: async () => {},
+      review: async pr => {
+        const routing = reviewRouting(repo, pr, 'team-nova')
+        const canary = pr === prs[0]
+        assert.equal(routing.canary, canary)
+        const base = canary ? 'o/r:astra' : 'o/r'
+        const model = canary ? 'gpt-6.3-astra' : 'gpt-6.1-sol'
+        for (const [role, route, expectedModel, key] of [
+          ['orchestrator', routing.orchestrator, model, `${base}:orchestrator`],
+          ['reviewer', routing.reviewer(), model, `${base}:reviewer`],
+          ['reviewer', routing.reviewer(true), 'gpt-6-sol', 'o/r:reviewer:blue'],
+        ] as const) {
+          const t = await setup([[call('c1', 'x = 1')], [message('{}')]])
+          await runAgent({ ...t.spec, role, ...route }, t)
+          assert.equal(t.requests.length, 2)
+          for (const { req } of t.requests) {
+            const body = requestBody(req)
+            assert.equal(body.model, expectedModel)
+            assert.deepEqual(body.access_programs, expectedModel === 'gpt-6-sol' ? { cyber: 'daybreak_blue' } : undefined)
+            assert.equal(body.prompt_cache_key, key)
+            assert.equal(req.sessionId, key)
+          }
+          const start = JSON.parse((await readFile(t.path, 'utf8')).split('\n')[0]!)
+          assert.equal(start.model, expectedModel)
+          assert.equal(start.promptCacheKey, key)
+        }
+      },
+    })
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+  })
+
+  it('keeps Astra cache keys within 64 characters for long repository names', () => {
+    const routing = reviewRouting({ owner: 'o', name: 'r'.repeat(80) }, { labels: [{ name: 'trial' }] }, 'trial')
+    assert.ok(routing.orchestrator.promptCacheKey.length <= 64)
+    assert.ok(routing.reviewer().promptCacheKey.length <= 64)
   })
 
   it('uses the security model and access program on every turn', async () => {
