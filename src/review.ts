@@ -32,9 +32,11 @@ const findingSchema = {
     severity: { type: 'string', enum: ['blocker', 'major', 'minor'] },
     summary: { type: 'string' },
     evidence: { type: 'string' },
-    scenario: { type: ['string', 'null'] },
+    scenario: { type: 'string' },
+    reachability: { type: 'string' },
+    likelihood: { type: 'string' },
   },
-  required: ['file', 'line', 'severity', 'summary', 'evidence', 'scenario'],
+  required: ['file', 'line', 'severity', 'summary', 'evidence', 'scenario', 'reachability', 'likelihood'],
   additionalProperties: false,
 }
 
@@ -106,7 +108,16 @@ export const orchestratorFormat: Item = {
   },
 }
 
-export type Finding = { file: string; line: number; severity: string; summary: string; evidence: string; scenario: string | null }
+export type Finding = {
+  file: string
+  line: number
+  severity: string
+  summary: string
+  evidence: string
+  scenario: string
+  reachability: string
+  likelihood: string
+}
 export type ReviewResult = { key: string; ok: boolean; findings: Finding[]; error: string | null }
 export type ReviewUpdate = { finished: ReviewResult[]; running: string[] }
 export type OrchestratorResult = {
@@ -123,7 +134,9 @@ export const TYPE_DEFS = `class Finding(TypedDict):
     severity: Literal["blocker", "major", "minor"]
     summary: str
     evidence: str
-    scenario: str | None
+    scenario: str
+    reachability: str
+    likelihood: str
 
 class ReviewResult(TypedDict):
     key: str
@@ -142,7 +155,9 @@ class NewFinding(TypedDict):
     severity: Literal["blocker", "major", "minor"]
     summary: str
     evidence: str
-    scenario: str | None
+    scenario: str
+    reachability: str
+    likelihood: str
 `
 
 // ---------------------------------------------------------------- instructions

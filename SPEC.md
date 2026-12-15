@@ -145,7 +145,7 @@ Each agent has exactly one tool, `python(code: string)`, run in Monty (`@pydanti
 | Agent        | Functions                                                                                                  | Output                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | Orchestrator | `jj_*`, `psql_*`, `start_review(...)`, `wait_reviews()`, `review_results()`, GitHub `pull_request_read`, `pull_request_review_write`, `add_comment_to_pending_review` | `{ reviewPosted, newFindings, remainingIssues, failedReviewers, skippedConcerns }`     |
-| Reviewer     | `jj_*`, `psql_*`, `read_doc(name)` (when the project has docs)                                              | `{ findings: [{ file, line, severity, summary, evidence, scenario \| null }] }`          |
+| Reviewer     | `jj_*`, `psql_*`, `read_doc(name)` (when the project has docs)                                              | `{ findings: [{ file, line, severity, summary, evidence, scenario, reachability, likelihood }] }` |
 
 Reviewer delegation is non-blocking, so the orchestrator verifies early reviewers' findings while later ones still run:
 
@@ -154,7 +154,7 @@ Reviewer delegation is non-blocking, so the orchestrator verifies early reviewer
 - `pull_request_review_write` raises while any reviewer is running or has unread results, so a review never silently misses a reviewer.
 - A final answer while results are outstanding is not accepted (`AgentSpec.beforeFinish`): the host waits for a reviewer that finished since the last such wake, then sends a user message (a `request` record with `wake: true`) naming the finished and running keys. Each wake needs a newly finished reviewer, so there is at most one per reviewer. If every finished reviewer was already announced and none is running, the answer is accepted with a warning.
 
-The orchestrator assesses the overall risk while reviewers run. After verifying their findings, it creates a pending review on the head SHA, adds one comment per new finding, and submits with the chosen event. If a pending review already exists it stops without deleting it.
+The orchestrator assesses the overall risk while reviewers run. Reviewers supply a concrete scenario, evidence of how the trigger arises and an assessment of its likelihood. The orchestrator independently checks reachability, likelihood, impact and whether a fix belongs in this PR. Rare failures with credible serious consequences still qualify. Only the scenario and supporting evidence accompany the summary on GitHub. The orchestrator creates a pending review on the head SHA, adds one comment per new finding, and submits with the chosen event. If a pending review already exists it stops without deleting it.
 
 GitHub allows one pending review per account per PR. Before fetching context, the run looks up the account's pending review (GraphQL, for timestamps). One with activity in the last 15 minutes fails the run, because it may be someone's draft. An older one is treated as abandoned, usually by a run killed mid-post. The run submits it as-is with the body `Comments from an interrupted review.`, keeping any draft body above that note. It deletes it only if it has neither comments nor a body. Then it reviews as normal. The flushed body has no Rowebotic heading, so it never counts as a review of the head.
 

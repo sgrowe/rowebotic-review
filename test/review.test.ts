@@ -13,7 +13,10 @@ const concerns: Concern[] = [
   { name: 'bugs', description: 'b', when: 'always', body: 'bugs body' },
 ]
 
-const finding: Finding = { file: 'a.ts', line: 1, severity: 'minor', summary: 's', evidence: 'e', scenario: null }
+const finding: Finding = {
+  file: 'a.ts', line: 1, severity: 'minor', summary: 's', evidence: 'e',
+  scenario: 'edit loses selection', reachability: 'save button', likelihood: 'every edit',
+}
 
 function setup(runChild: (child: ChildRun, events: string[]) => Promise<Finding[]>, timeoutMs = 10_000) {
   const events: string[] = []
