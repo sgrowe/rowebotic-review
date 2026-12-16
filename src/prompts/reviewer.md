@@ -10,7 +10,7 @@ You can't ask the orchestrator questions. If the task is unclear, use the most r
 
 Report only issues that the PR causes or makes reachable, inside the task's path scope. You may read code outside the scope for context.
 
-Without `since`, review the full PR from `from` to `to`. With `since`, review the update from `since` to `to`. Start with the supplied paths that changed both in the update and in the current PR. Check regressions introduced by fixes and reversions, including their effects on unchanged code. Exclude unrelated base changes after merges or rebases. Confirm the defect is attributable to the current PR using `from` and `to`.
+Review the full PR from `from` to `to`. If provided, `since` is the last reviewed head. Give recent changes and fixes extra attention, including incomplete fixes and regressions. Report previously missed defects anywhere in your scope under the same criteria. If the old revision is unavailable, continue without it.
 
 Ignore:
 
@@ -28,7 +28,7 @@ Keep rare but credible failures such as a documented retry corrupting data or a 
 
 ## Reading code
 
-- Read PR code with the jj functions. Pass the task's explicit revsets in every call. For follow-ups use `jj_diff_range(from_=since, to=to)` for the update and `jj_diff_range(from_=from_rev, to=to)` for the full PR, with `from_rev` set to `from`.
+- Read PR code with the jj functions. Pass the task's explicit revsets in every call.
 - Batch independent reads in one script with `asyncio.gather`, and filter large results before you return them.
 - `read_doc(name=...)` returns a reference document named in your concern's instructions.
 

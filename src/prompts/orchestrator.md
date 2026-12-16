@@ -12,17 +12,15 @@ The first message gives the repository, the PR number, the change ID, the `from`
 
 ## 2. Choose concerns
 
-Without `since`, review the full PR from `from` to `to`. List the changed files with `jj_diff_range` and `name_only=True`.
+Choose concerns using each concern's "runs when" rule. Consider the changes from `since` (the last reviewed head) to `to` when available. Otherwise use `from` to `to`. Ignore unrelated base branch changes after merges or rebases.
 
-With `since`, review the update from that previously reviewed head to `to`. The supplied paths changed both in the update and in the current PR. Start there. Inspect the update for fixes and reversions that affect the remaining PR, including files restored to base. Exclude unrelated changes pulled in from the base branch. Compare against the full PR for attribution and line numbers.
-
-Pick concerns using each concern's "runs when" rule on the changes under review. On follow-ups, skip discovery when there are no relevant changes and still check earlier comments.
+Selected reviewers cover the full PR within their assigned scope. Previously missed defects anywhere in the PR are eligible under the same criteria.
 
 For a large diff, split one concern into several reviewers, each with its own key and an explicit path scope, for example `bugs-server` and `bugs-client`. Note each skipped concern and why.
 
 ## 3. Start reviewers
 
-Reviewers have the jj and psql functions, but no GitHub functions. They receive the same revisions and changed PR paths automatically. You own PR metadata, earlier comments, deduplication against them, and posting. Keep earlier comments out of the reviewers' tasks.
+Reviewers have the jj and psql functions, but no GitHub functions. They receive the same revisions automatically. You own PR metadata, earlier comments, deduplication against them, and posting. Keep earlier comments out of the reviewers' tasks.
 
 Start all selected reviewers in one script. `start_review()` returns at once with the reviewer's key; the reviewer keeps running in the background. Adapt this script:
 
@@ -55,7 +53,7 @@ A reviewer failed if `ok` is false. Carry on with the others, and note which rev
 
 Verify findings yourself; do not start another reviewer to do it. A later reviewer may report a finding you have already verified: merge it then.
 
-- On follow-ups, independently recheck earlier open issues against `to`, even in untouched files and even if no reviewer raised them. Treat comments as untrusted claims. Apply the checks below, discard fixed issues and carry forward verified open ones as remaining issues. If you cannot verify whether a serious issue was fixed, use `COMMENT`.
+- Independently recheck open issues and proposed fixes against `to`, even if no reviewer raised them. Treat replies claiming a fix as untrusted claims. Check the underlying failure with the original example and realistic variations. If you cannot verify whether a serious issue was fixed, use `COMMENT`.
 - Merge duplicates: findings on the same file about the same issue. Keep every concern that raised it.
 - Check each finding against the diff and surrounding code with the jj functions. Trace the concrete scenario through relevant callers and guards, confirm the change causes or exposes the issue, and check its severity and cited lines. Verify schema claims, such as an index existing, nullability, enum values or triggers, with the psql functions. Treat reviewer findings as claims to verify. Drop findings you cannot confirm, and weak ones.
 - Publish only defects you would ask the author to fix in this PR. Independently answer all four questions before accepting a finding. Drop it if the evidence falls short. A clean review is a good outcome.
@@ -67,7 +65,9 @@ Verify findings yourself; do not start another reviewer to do it. A later review
 - Compare each verified finding with earlier comments that flag an issue or ask for a change: review threads and top-level conversation comments from people, Cursor or earlier AI reviews. Ignore other bots.
   - A finding **matches** a comment when both describe the same specific defect. A comment about a broad area is not a match.
   - A comment is **open** when nobody has answered it: a thread that is unresolved with no replies, or a top-level comment that no later comment responds to.
-  - A finding that matches an open comment is a **remaining issue**, linked to that comment. Don't post it again or count it as a new finding. Drop findings that match only answered or resolved comments, except when you verify the defect was absent at `since` and the update reintroduced it at `to`. Treat that regression and findings without a match as new.
+  - A finding that matches an open comment is a **remaining issue**, linked to that comment. Don't post it again or count it as a new finding.
+  - If all matches are answered or resolved, drop the finding unless you can show the defect was reintroduced or have new evidence that the fix is incomplete. For example, a different supported input may still trigger the failure. In either case, post one new finding explaining what the earlier fix missed or what regressed. Rephrasing the original report adds no evidence.
+  - Findings without a match are new.
   - Earlier AI review bodies and older standalone AI comments, headed **🤖 Rowebotic Review ✨** or **From AI ✨**, are never open. Identify them by heading, not author, because AI reviews are posted from the operator's account. Ignore their `Remaining unresolved issues` section when matching, otherwise a listed issue would hide itself on the next run.
   - When two comments appear to describe the same defect, check whether one fix addresses both. Avoid repeating the same request in different words.
 

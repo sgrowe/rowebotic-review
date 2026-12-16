@@ -234,7 +234,7 @@ export function hasRoweboticReview(headSha: string, reviews: Review[]): boolean 
   return reviews.some(review => review.commit_id === headSha && isSubmittedRoweboticReview(review))
 }
 
-/** Only the operator's completed reviews can narrow the next review's scope. */
+/** Only the operator's completed reviews supply the optional previous head. */
 export function lastReviewedHead(reviews: Review[], login: string): string | undefined {
   const completed = reviews.filter(review =>
     review.user?.login.toLowerCase() === login.toLowerCase()

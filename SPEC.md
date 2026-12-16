@@ -164,7 +164,9 @@ A reviewer's first message is its concern body followed by the change ID, revisi
 
 The most recent complete Rowebotic review submitted by the authenticated operator supplies `since`, using its full GitHub commit ID. Only submitted comments and approvals qualify. A review marked incomplete cannot advance the baseline. The watcher's separate rules for scheduling a head are unchanged.
 
-Both roles receive `since` and the paths changed in both `since` → `to` and `from` → `to`. Comparing trees works across rebases when the old head is available. A missing baseline or failed comparison falls back to a full review. The update drives concern selection and discovery, including regressions from fixes and reversions. The full PR remains the reference for attribution, risk and GitHub line numbers. Only a credible shipping blocker warrants a new finding on unchanged PR code. The orchestrator rechecks open issues independently even when the update is empty.
+The orchestrator applies each concern's "runs when" rule to the changes from `since` to `to`. If `since` is missing or unavailable locally, it uses `from` to `to`. Selected reviewers cover the full PR within their assigned scope, using `since` to give recent changes and fixes extra attention. Previously missed issues qualify under the same criteria as new ones. The orchestrator assesses risk across the full PR and rechecks open issues independently.
+
+The orchestrator verifies fixes against the original failure and realistic variations. It links still-open findings to the existing discussion. A previously answered or resolved finding warrants a new comment only when the defect has returned or new evidence shows the fix was incomplete.
 
 ### Structured final output
 

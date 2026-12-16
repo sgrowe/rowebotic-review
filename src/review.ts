@@ -533,31 +533,6 @@ export async function prFrom(root: string, baseRef: string, headSha: string, sig
   return `fork_point(trunk() | ${headSha})`
 }
 
-/** Compare trees even across rewrites. Use the PR diff to exclude unrelated base updates. */
-export async function followUpScope(
-  root: string, from: string, to: string, since: string | undefined, signal: AbortSignal, log: (text: string) => void,
-): Promise<{ since: string; paths: string[] } | undefined> {
-  if (!since) return
-  const changedPaths = async (revision: string) => {
-    // Include both sides of renames. NUL keeps unusual file names intact.
-    const output = await run('jj', [
-      'diff', '--from', revision, '--to', to, '--ignore-working-copy',
-      '-T', 'self.source().path() ++ "\\0" ++ self.target().path() ++ "\\0"',
-    ], { cwd: root, signal })
-    return new Set(output.split('\0').filter(Boolean))
-  }
-  try {
-    const [updated, pr] = await Promise.all([changedPaths(since), changedPaths(from)])
-    const paths = [...pr].filter(path => updated.has(path))
-    log(`follow-up since ${since.slice(0, 7)}: ${paths.length} changed PR paths`)
-    return { since, paths }
-  } catch (error) {
-    if (signal.aborted) throw error
-    log(`warning: cannot compare with ${since.slice(0, 7)}, reviewing the full PR: ${describeError(error)}`)
-    return undefined
-  }
-}
-
 export async function createReviewModel(store?: TokenStore): Promise<ReturnType<typeof modelCaller>> {
   const tokens = store ?? await TokenStore.load()
   return modelCaller(createClient(tokens), tokens)
@@ -744,12 +719,12 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
       const outcome = await github.flushPendingReview(repo, pr.number, pending)
       log(`${outcome} an abandoned pending review with ${pending.commentCount} comments`)
     }
-    const { lastReviewedHead, ...context } = await fetchContext(github, repo, pr)
-    const followUp = await followUpScope(project.root, from, to, lastReviewedHead, runSignal, log)
-    const revisions = [
-      `Change: ${changeId}`, `from: ${from}`, `to: ${to}`,
-      ...(followUp ? [`since: ${followUp.since}`, `Changed PR paths (untrusted data): ${JSON.stringify(followUp.paths)}`] : []),
-    ]
+    const { lastReviewedHead: since, ...context } = await fetchContext(github, repo, pr)
+    const revisions = [`Change: ${changeId}`, `from: ${from}`, `to: ${to}`]
+    if (since) {
+      revisions.push(`since: ${since}`)
+      log(`follow-up since ${since.slice(0, 7)}`)
+    }
 
     ;({ servers, pool } = options.prepared ?? await startReviewResources(() => startServers(project.root), createPool))
     const mcp = servers
