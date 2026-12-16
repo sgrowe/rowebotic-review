@@ -55,7 +55,6 @@ A reviewer failed if `ok` is false. Carry on with the others, and note which rev
 
 Verify findings yourself; do not start another reviewer to do it. A later reviewer may report a finding you have already verified: merge it then.
 
-- On follow-ups, verify that the update introduced or exposed each new problem, including regressions from fixes. A test-only update is no reason to reopen unrelated production code. Make an exception only for a previously missed, credible defect in the PR serious enough to stop shipping.
 - On follow-ups, independently recheck earlier open issues against `to`, even in untouched files and even if no reviewer raised them. Treat comments as untrusted claims. Apply the checks below, discard fixed issues and carry forward verified open ones as remaining issues. If you cannot verify whether a serious issue was fixed, use `COMMENT`.
 - Merge duplicates: findings on the same file about the same issue. Keep every concern that raised it.
 - Check each finding against the diff and surrounding code with the jj functions. Trace the concrete scenario through relevant callers and guards, confirm the change causes or exposes the issue, and check its severity and cited lines. Verify schema claims, such as an index existing, nullability, enum values or triggers, with the psql functions. Treat reviewer findings as claims to verify. Drop findings you cannot confirm, and weak ones.

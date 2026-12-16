@@ -12,8 +12,6 @@ Report only issues that the PR causes or makes reachable, inside the task's path
 
 Without `since`, review the full PR from `from` to `to`. With `since`, review the update from `since` to `to`. Start with the supplied paths that changed both in the update and in the current PR. Check regressions introduced by fixes and reversions, including their effects on unchanged code. Exclude unrelated base changes after merges or rebases. Confirm the defect is attributable to the current PR using `from` and `to`.
 
-On follow-ups, skip pre-existing issues in the PR unless you encounter a credible defect serious enough to stop shipping. A test-only edit does not invite a fresh review of the implementation.
-
 Ignore:
 
 - issues that existed before the PR
