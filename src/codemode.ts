@@ -2,6 +2,7 @@
 // session per agent. Host functions (MCP tools, review, read_doc) are async
 // Python functions declared as typed stubs.
 
+import { readFileSync } from 'node:fs'
 import { Monty, MontyCrashedError, MontyError, MontyTypingError, type MontySession } from '@pydantic/monty'
 import type { JsonSchema, McpServer, McpTool } from './mcp.ts'
 
@@ -209,7 +210,24 @@ export type CodeModeOptions = {
   pool: Monty
   functions: HostFunction[]
   typeDefs?: string
+  /** Python run in each new session before the agent's first script, e.g. `JJ_HELPERS`. */
+  prelude?: string
   signal: AbortSignal
+}
+
+/** Python helpers built on the jj functions, defined in every agent's session. */
+export const JJ_HELPERS = readFileSync(new URL('./prompts/helpers.py', import.meta.url), 'utf8')
+
+/**
+ * The public functions of a helpers file as stubs for the instructions: each
+ * `def` line and the docstring directly under it, with the body left out.
+ */
+export function helperStubs(source: string): string {
+  const stubs: string[] = []
+  for (const match of source.matchAll(/^((?:async )?def [a-z]\w*\([^)]*\)[^:\n]*:)\n( {4}"""[\s\S]*?"""\n)/gm)) {
+    stubs.push(`${match[1]}\n${match[2]}    ...\n`)
+  }
+  return stubs.join('\n')
 }
 
 /** One agent's sandbox: a Monty REPL session plus its host functions. */
@@ -217,6 +235,7 @@ export class CodeMode {
   readonly stubs: string
   #pool: Monty
   #functions: HostFunction[]
+  #prelude: string | undefined
   #signal: AbortSignal
   #session: MontySession | undefined
   #closed = false
@@ -224,6 +243,7 @@ export class CodeMode {
   constructor(options: CodeModeOptions) {
     this.#pool = options.pool
     this.#functions = options.functions
+    this.#prelude = options.prelude
     this.#signal = options.signal
     this.stubs = buildStubs(options.functions, options.typeDefs)
   }
@@ -243,10 +263,21 @@ export class CodeMode {
         if (this.#closed || this.#signal.aborted) {
           await session.close().catch(() => {})
           reject(this.#signal.reason ?? new Error('Sandbox is closed'))
-        } else {
-          this.#session = session
-          resolve(session)
+          return
         }
+        if (this.#prelude) {
+          // Only defines functions, so it calls no host functions.
+          try {
+            await session.feedRun(this.#prelude, { externalLookup: {}, printCallback: () => {} })
+          } catch (error) {
+            await session.close().catch(() => {})
+            const text = error instanceof MontyTypingError ? error.display() : error instanceof MontyError ? (error as MontyError & { display(f: string): string }).display('traceback') : String(error)
+            reject(new Error(`The codemode prelude failed:\n${text}`))
+            return
+          }
+        }
+        this.#session = session
+        resolve(session)
       }, reject).finally(() => this.#signal.removeEventListener('abort', onAbort))
     })
   }

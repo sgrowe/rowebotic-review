@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import type { Monty } from '@pydantic/monty'
 import { AuthError, homeDir, TokenStore } from './auth.ts'
 import { describeError, modelCaller, runAgent } from './agent.ts'
-import { buildStubs, CodeMode, createPool, type HostFunction, mcpHostFunctions } from './codemode.ts'
+import { buildStubs, CodeMode, createPool, helperStubs, type HostFunction, JJ_HELPERS, mcpHostFunctions } from './codemode.ts'
 import { type Concern, loadProject, type ProjectConfig } from './config.ts'
 import { fetchContext, GitHub, pendingReviewBlocker, type Repo, type PullRequest, repoSlug, run } from './github.ts'
 import { closeServers, type McpServers, startServers } from './mcp.ts'
@@ -215,6 +215,11 @@ export function readDocStub(names: string[]): string {
 
 function functionsSection(stubs: string): string {
   return `## Functions\n\n\`\`\`python\n${stubs}\`\`\``
+}
+
+function helpersSection(helpers: string | undefined): string | undefined {
+  if (!helpers) return undefined
+  return `## Helpers\n\nThese Python functions are already defined in every session. They are built on the jj functions. Use them instead of writing your own.\n\n\`\`\`python\n${helperStubs(helpers)}\`\`\``
 }
 
 function serverSections(servers: Pick<McpServers, 'jj' | 'psql'>): string[] {
@@ -736,11 +741,14 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
       : []
     // jj-read-only-mcp sends jj's warnings as a second block: keep them out of the returned data.
     const jjFunctions = mcpHostFunctions(mcp.jj, undefined, { extraBlocksAsNotes: true })
+    // The helpers call these jj functions, so they are only added when both exist.
+    const jjHelpers = ['jj_file_show', 'jj_file_search'].every(name => jjFunctions.some(fn => fn.name === name)) ? JJ_HELPERS : undefined
     const reviewerFunctions = [...jjFunctions, ...mcpHostFunctions(mcp.psql), ...readDoc]
     const reviewerInstructions = buildInstructions([
       prompt('reviewer'),
       prompt('codemode'),
       functionsSection(buildStubs(reviewerFunctions)),
+      helpersSection(jjHelpers),
       ...serverSections(mcp),
       ...projectSection(project),
     ])
@@ -751,7 +759,7 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
       log: (id, text) => transcript.log(id, text),
       stopRun: error => runController.abort(error),
       runChild: async ({ id, concern, scope, intent, signal, onFirstResponse }) => {
-        const codemode = new CodeMode({ pool: pool!, functions: reviewerFunctions, signal })
+        const codemode = new CodeMode({ pool: pool!, functions: reviewerFunctions, prelude: jjHelpers, signal })
         codemodes.push(codemode)
         try {
           const firstMessage = [concern.body, '---', ...revisions, `Path scope: ${scope}`, `Intent: ${intent}`].join('\n\n')
@@ -795,12 +803,13 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
       prompt('orchestrator'),
       prompt('codemode'),
       functionsSection(buildStubs(orchestratorFunctions, TYPE_DEFS)),
+      helpersSection(jjHelpers),
       ...serverSections(mcp),
       concernsSection(project.concerns),
       ...projectSection(project),
     ])
     const orchestratorSignal = AbortSignal.any([runSignal, AbortSignal.timeout(ORCHESTRATOR_TIMEOUT_MS)])
-    const orchestratorCodemode = new CodeMode({ pool, functions: orchestratorFunctions, typeDefs: TYPE_DEFS, signal: orchestratorSignal })
+    const orchestratorCodemode = new CodeMode({ pool, functions: orchestratorFunctions, typeDefs: TYPE_DEFS, prelude: jjHelpers, signal: orchestratorSignal })
     codemodes.push(orchestratorCodemode)
 
     const firstMessage = [

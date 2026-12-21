@@ -28,6 +28,8 @@ files
 
 Each script is type-checked against the function signatures before it runs. A type error, syntax error or exception comes back as the tool result with a traceback. After a runtime failure, newly introduced variables may exist but be unknown to the type checker. Recreate needed values from safe reads before referencing them. Earlier mutations and tool calls may already have happened; check their effects before repeating writes.
 
+Each `python` call sends the whole conversation to the model again, so make each script a complete step: fetch, filter and print what you need in the same script, rather than fetching in one call and printing in the next.
+
 The last expression's value is returned, so end with the value you want to see. Strings are returned as-is; other values as JSON. Use `print()` for anything else you want to see. Output over 300,000 characters is cut from the middle, so filter, slice or search large results in Python before you return them.
 
 A function that fails raises `RuntimeError` with the error text. Catch it with `try`/`except` when other results in the same script are still useful.

@@ -7,7 +7,9 @@ import {
   CodeMode,
   createPool,
   formatOutput,
+  helperStubs,
   type HostFunction,
+  JJ_HELPERS,
   kwargsOf,
   MAX_OUTPUT_CHARS,
   mcpHostFunctions,
@@ -15,7 +17,7 @@ import {
   pythonType,
   toolStub,
 } from '../src/codemode.ts'
-import type { McpServer, McpTool } from '../src/mcp.ts'
+import { McpToolError, type McpServer, type McpTool } from '../src/mcp.ts'
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/tools.json', import.meta.url), 'utf8')) as Record<string, { tools: McpTool[] }>
 
@@ -161,6 +163,54 @@ describe('CodeMode with Monty', () => {
       await split.close()
       await joined.close()
     }
+  })
+
+  it('defines the jj helpers in every session', async () => {
+    // A tiny repo: jj_file_show takes one `root-file:"path"`, jj_file_search
+    // prints `path:line:text` like jj does.
+    const files: Record<string, string> = { 'a.ts': 'one\ntwo\nthree\nfour\n', 'pages/[id].ts': 'id\n', 'w:1:x.ts': 'three\n' }
+    const blocks = (tool: string, args: Record<string, unknown>): string[] => {
+      if (tool === 'jj_file_show') {
+        const path = String((args.paths as string[])[0]).replace(/^root-file:"(.*)"$/, '$1')
+        if (!(path in files)) throw new McpToolError(`$ jj file show\nError: No such path: ${path}\nexit code: 1`)
+        return [files[path]!]
+      }
+      const regex = new RegExp(String(args.pattern))
+      const matches = Object.entries(files).flatMap(([path, text]) =>
+        text.split('\n').flatMap((line, i) => (regex.test(line) ? [{ path, text: `${path}:${i + 1}:${line}\n` }] : [])))
+      if (args.name_only) return [[...new Set(matches.map(m => `${m.path}\n`))].join('')]
+      return [matches.map(m => m.text).join('')]
+    }
+    const server = {
+      name: 'jj',
+      tools: fixture.jj!.tools,
+      callBlocks: async (tool: string, args: Record<string, unknown>) => blocks(tool, args),
+    } as unknown as McpServer
+    const functions = mcpHostFunctions(server, undefined, { extraBlocksAsNotes: true })
+    const codemode = new CodeMode({ pool, functions, prelude: JJ_HELPERS, signal: new AbortController().signal })
+    try {
+      const read = await codemode.run('files = await read_files("r", "a.ts", "pages/[id].ts", "missing.ts")\nprint(sorted(files))\nnumbered(files["a.ts"], 2, 3)')
+      assert.equal(read.error, undefined, read.output)
+      assert.equal(read.output, "['a.ts', 'pages/[id].ts']\n2: two\n3: three")
+
+      const grepped = await codemode.run('grep(files["a.ts"], "^t", context=1)')
+      assert.equal(grepped.output, '1- one\n2: two\n3: three\n4- four')
+
+      const found = await codemode.run('await search("r", "three", context=1)')
+      // `w:1:x.ts` contains `:1:`, so its lines are split by the exact file name.
+      assert.equal(found.output, '==> a.ts <==\n2- two\n3: three\n4- four\n\n==> w:1:x.ts <==\n1: three')
+      assert.equal((await codemode.run('await search("r", "three")')).output, 'a.ts:3:three\nw:1:x.ts:1:three\n')
+    } finally {
+      await codemode.close()
+    }
+  })
+
+  it('lists every public helper, and no private ones, as stubs', () => {
+    const stubs = helperStubs(JJ_HELPERS)
+    const publicDefs = [...JJ_HELPERS.matchAll(/^(?:async )?def ([a-z]\w*)\(/gm)].map(m => m[1])
+    assert.deepEqual([...stubs.matchAll(/^(?:async )?def (\w+)\(/gm)].map(m => m[1]), publicDefs)
+    assert.deepEqual(publicDefs, ['numbered', 'grep', 'read_files', 'search'])
+    assert.doesNotMatch(stubs, /def _/)
   })
 
   it('accepts TypedDict and Literal stubs for custom host functions', async () => {

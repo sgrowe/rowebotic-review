@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadCredentials, TokenStore } from '../src/auth.ts'
 import { modelCaller, runAgent } from '../src/agent.ts'
-import { buildStubs, CodeMode, createPool, type HostFunction, mcpHostFunctions } from '../src/codemode.ts'
+import { buildStubs, CodeMode, createPool, helperStubs, type HostFunction, JJ_HELPERS, mcpHostFunctions } from '../src/codemode.ts'
 import { loadProject } from '../src/config.ts'
 import { run } from '../src/github.ts'
 import { closeServers, startStdio } from '../src/mcp.ts'
@@ -37,6 +37,7 @@ const instructions = buildInstructions([
   (await prompt('reviewer')).trim(),
   (await prompt('codemode')).trim(),
   `## Functions\n\n\`\`\`python\n${buildStubs(functions)}\`\`\``,
+  `## Helpers\n\nThese Python functions are already defined in every session. They are built on the jj functions. Use them instead of writing your own.\n\n\`\`\`python\n${helperStubs(JJ_HELPERS)}\`\`\``,
   jj.instructions && `## jj functions\n\n${jj.instructions.trim()}`,
   psql.instructions && `## psql functions\n\n${psql.instructions.trim()}`,
   project.instructions && `## Repository instructions\n\n${project.instructions}`,
@@ -48,7 +49,7 @@ async function reviewer(concernName: string, first: boolean) {
   if (!first) await gate
   const concern = project.concerns.find(c => c.name === concernName)!
   const signal = AbortSignal.timeout(20 * 60 * 1000)
-  const codemode = new CodeMode({ pool, functions, signal })
+  const codemode = new CodeMode({ pool, functions, prelude: JJ_HELPERS, signal })
   try {
     return await runAgent(
       {
