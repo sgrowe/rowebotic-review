@@ -38,10 +38,10 @@ export type ModelResponse = {
   status: string | undefined
 }
 
-export function modelSettings({ security, canary }: Pick<AgentRequest, 'security' | 'canary'>) {
+export function modelSettings({ security }: Pick<AgentRequest, 'security' | 'canary'>) {
   return security
     ? { model: 'gpt-6-sol', access_programs: { cyber: 'daybreak_blue' } }
-    : { model: canary ? 'gpt-6.3-astra' : 'gpt-6.1-sol' }
+    : { model: 'gpt-6.3-astra' }
 }
 
 export function requestBody(req: AgentRequest): Item {

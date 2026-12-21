@@ -307,23 +307,23 @@ describe('model cooldowns', () => {
     assert.deepEqual(t.waiting.map(w => w.at), [expiry + 360_000, expiry + 360_000])
   })
 
-  it('continues past blocked canaries to queued Sol PRs during an unknown-reset wait', async () => {
+  it('holds both canary and ordinary PRs when Astra has no known reset time', async () => {
     const order = [1, 2, 3, 4, 5, 6, 7]
     const prs = Object.fromEntries(order.map(n => [n, { sha: String(n), committedAt: recent, reviews: [], canary: n === 1 || n === 6 }]))
     const t = fake(prs, order)
     t.setOnReview(n => {
-      if (prs[n]!.canary) throw new UsageLimitError('usage_not_included', undefined, 'gpt-6.3-astra')
+      if (n === 1) throw new UsageLimitError('usage_not_included', undefined, 'gpt-6.3-astra')
       t.submit(n)
     })
     await t.watcher.run()
-    assert.deepEqual(t.reviewed, [1, 2, 3, 4, 5, 7])
+    assert.deepEqual(t.reviewed, [1, 2, 3, 4, 5])
     assert.deepEqual(t.sleeps, [IDLE_MS])
     assert.deepEqual(t.waiting.map(w => [w.number, w.reason, w.at]), [
-      [1, 'Model quota', NOW + 3_600_000], [6, 'Model quota', NOW + 3_600_000],
+      [1, 'Model quota', NOW + 3_600_000], [6, 'Model quota', NOW + 3_600_000], [7, 'Model quota', NOW + 3_600_000],
     ])
   })
 
-  it('respects the latest reset for each model and reroutes a relabelled PR immediately', async () => {
+  it('respects the latest Astra reset even when a PR gains the canary label', async () => {
     const prs = {
       1: { sha: 'a', committedAt: recent, reviews: [], canary: false },
       2: { sha: 'b', committedAt: recent, reviews: [], canary: false },
@@ -332,7 +332,7 @@ describe('model cooldowns', () => {
     const t = fake(prs, [1, 2, 3])
     t.setOnReview(n => {
       if (n === 3) t.submit(n)
-      else throw new UsageLimitError('limited', NOW + n * 1000, 'gpt-6.1-sol')
+      else throw new UsageLimitError('limited', NOW + n * 1000, 'gpt-6.3-astra')
     })
     await t.watcher.reviewBatch()
     assert.deepEqual(t.waiting.map(w => w.at), [NOW + 62_000, NOW + 62_000])
@@ -340,7 +340,7 @@ describe('model cooldowns', () => {
     prs[1].canary = true
     t.setNow(NOW + 61_999)
     await t.watcher.reviewBatch()
-    assert.deepEqual(t.reviewed, [1, 2, 3, 1])
+    assert.deepEqual(t.reviewed, [1, 2, 3])
     t.setNow(NOW + 62_000)
     await t.watcher.reviewBatch()
     assert.deepEqual(t.reviewed, [1, 2, 3, 1, 2])

@@ -654,8 +654,8 @@ export function reviewRouting(repo: Repo, pr: Pick<PullRequest, 'labels'>, canar
   const label = canaryLabel?.toLowerCase()
   const canary = label !== undefined && pr.labels.some(({ name }) => name.toLowerCase() === label)
   const base = repoSlug(repo).slice(0, 48)
-  // Keep the longest key within 64 characters and preserve existing Sol and Daybreak keys.
-  const key = canary ? `${base.slice(0, 64 - ':astra:orchestrator'.length)}:astra` : base
+  // Keep the longest Astra key within 64 characters without changing Daybreak keys.
+  const key = `${base.slice(0, 64 - ':astra:orchestrator'.length)}:astra`
   return {
     canary,
     orchestrator: { canary, promptCacheKey: `${key}:orchestrator` },
