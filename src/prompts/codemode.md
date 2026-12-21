@@ -32,4 +32,6 @@ The last expression's value is returned, so end with the value you want to see. 
 
 A function that fails raises `RuntimeError` with the error text. Catch it with `try`/`except` when other results in the same script are still useful.
 
+The jj functions return jj's output as is. Warnings jj prints, such as `Warning: No matching entries for paths: ...`, are not in the returned value: they appear in the script's output as `[jj_file_show] Warning: ...` lines.
+
 Parameters named after Python keywords have a trailing underscore: pass `from_=` for `from`.

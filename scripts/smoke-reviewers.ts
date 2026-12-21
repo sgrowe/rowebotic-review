@@ -31,7 +31,7 @@ const [jj, psql] = await Promise.all([startStdio('jj', 'jj-read-only-mcp', root)
 const pool = await createPool()
 const docs = [...project.docs.keys()].sort()
 const readDoc: HostFunction[] = docs.length ? [{ name: 'read_doc', stub: readDocStub(docs), call: async args => project.docs.get(String(args.name)) ?? 'no such doc' }] : []
-const functions = [...mcpHostFunctions(jj), ...mcpHostFunctions(psql), ...readDoc]
+const functions = [...mcpHostFunctions(jj, undefined, { extraBlocksAsNotes: true }), ...mcpHostFunctions(psql), ...readDoc]
 const prompt = (n: string) => readFile(new URL(`../src/prompts/${n}.md`, import.meta.url), 'utf8')
 const instructions = buildInstructions([
   (await prompt('reviewer')).trim(),

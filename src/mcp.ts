@@ -41,15 +41,20 @@ export class McpServer {
 
   /** Call a tool and return its text content. `isError` results throw. */
   async call(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+    return (await this.callBlocks(tool, args, signal)).join('\n')
+  }
+
+  /** Call a tool and return each content block as text. `isError` results throw. */
+  async callBlocks(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string[]> {
     const result = await this.client.callTool({ name: tool, arguments: args }, undefined, {
       signal,
       // Large diffs and searches can be slow; the agent timeout bounds the rest.
       timeout: 10 * 60 * 1000,
       resetTimeoutOnProgress: true,
     })
-    const text = mcpResultText(result)
-    if (result.isError) throw new McpToolError(text || `${tool} failed`)
-    return text
+    const blocks = mcpResultBlocks(result)
+    if (result.isError) throw new McpToolError(blocks.join('\n') || `${tool} failed`)
+    return blocks
   }
 
   async close(): Promise<void> {
@@ -61,14 +66,21 @@ export class McpToolError extends Error {
   override name = 'McpToolError'
 }
 
-export function mcpResultText(result: { content?: unknown; structuredContent?: unknown; [key: string]: unknown }): string {
+type McpResult = { content?: unknown; structuredContent?: unknown; [key: string]: unknown }
+
+/** Each content block as text: text blocks as is, others as JSON. Falls back to the structured content. */
+export function mcpResultBlocks(result: McpResult): string[] {
   const parts: string[] = []
   for (const block of (result.content as { type: string; text?: string }[] | undefined) ?? []) {
     if (block.type === 'text' && typeof block.text === 'string') parts.push(block.text)
     else parts.push(JSON.stringify(block))
   }
   if (parts.length === 0 && result.structuredContent !== undefined) parts.push(JSON.stringify(result.structuredContent))
-  return parts.join('\n')
+  return parts
+}
+
+export function mcpResultText(result: McpResult): string {
+  return mcpResultBlocks(result).join('\n')
 }
 
 export async function connect(name: string, transport: StdioClientTransport | StreamableHTTPClientTransport, only?: Set<string>) {

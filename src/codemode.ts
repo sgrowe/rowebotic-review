@@ -13,15 +13,18 @@ const PYTHON_KEYWORDS = new Set([
   'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield',
 ])
 
-export type CallRecord = { fn: string; args: Record<string, unknown>; ms: number; error?: string }
+export type CallRecord = { fn: string; args: Record<string, unknown>; ms: number; error?: string; notes?: string[] }
 
 export type HostFunction = {
   /** Python name. */
   name: string
   /** `async def ...` stub with docstring. */
   stub: string
-  /** Called with keyword args (Python names already mapped back, `None` optionals dropped). */
-  call: (args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
+  /**
+   * Called with keyword args (Python names already mapped back, `None` optionals dropped).
+   * `note` adds text, such as a tool's warnings, to the script's output without changing the return value.
+   */
+  call: (args: Record<string, unknown>, signal: AbortSignal, note?: (text: string) => void) => Promise<unknown>
 }
 
 export function pythonName(name: string): string {
@@ -146,19 +149,31 @@ export function kwargsOf(args: unknown[]): Record<string, unknown> {
   return toPlain(last) as Record<string, unknown>
 }
 
-export function mcpHostFunctions(server: McpServer, filter?: (tool: McpTool) => boolean): HostFunction[] {
+export type McpHostOptions = {
+  /**
+   * Return only the first content block, and add later blocks to the script's
+   * output as notes. jj-read-only-mcp sends jj's stderr (warnings) as a second
+   * block, so this keeps warnings out of the data while the agent still sees them.
+   */
+  extraBlocksAsNotes?: boolean
+}
+
+export function mcpHostFunctions(server: McpServer, filter?: (tool: McpTool) => boolean, options: McpHostOptions = {}): HostFunction[] {
   return server.tools.filter(tool => filter?.(tool) ?? true).map(tool => {
     const { name, stub, params } = toolStub(tool)
     return {
       name,
       stub,
-      call: async (kwargs, signal) => {
+      call: async (kwargs, signal, note) => {
         const args: Record<string, unknown> = {}
         for (const [key, value] of Object.entries(kwargs)) {
           if (value === null || value === undefined) continue
           args[params.get(key) ?? key] = value
         }
-        return server.call(tool.name, args, signal)
+        if (!options.extraBlocksAsNotes) return server.call(tool.name, args, signal)
+        const [value = '', ...notes] = await server.callBlocks(tool.name, args, signal)
+        for (const text of notes) note?.(text)
+        return value
       },
     }
   })
@@ -245,9 +260,17 @@ export class CodeMode {
       externalLookup[fn.name] = async (...args: unknown[]) => {
         const record: CallRecord = { fn: fn.name, args: {}, ms: 0 }
         const callStart = Date.now()
+        // Each line of a note is printed as `[fn] line`.
+        const note = (text: string) => {
+          const trimmed = text.replace(/\n$/, '')
+          if (!trimmed) return
+          ;(record.notes ??= []).push(trimmed)
+          if (stdout && !stdout.endsWith('\n')) stdout += '\n'
+          stdout += trimmed.split('\n').map(line => `[${fn.name}] ${line}\n`).join('')
+        }
         try {
           record.args = kwargsOf(args)
-          return await fn.call(record.args, this.#signal)
+          return await fn.call(record.args, this.#signal, note)
         } catch (error) {
           record.error = String((error as Error)?.message ?? error)
           throw error

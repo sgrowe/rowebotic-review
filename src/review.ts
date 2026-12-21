@@ -734,7 +734,9 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
     const readDoc: HostFunction[] = docNames.length
       ? [{ name: 'read_doc', stub: readDocStub(docNames), call: async args => project.docs.get(String(args.name)) ?? `No doc named ${args.name}` }]
       : []
-    const reviewerFunctions = [...mcpHostFunctions(mcp.jj), ...mcpHostFunctions(mcp.psql), ...readDoc]
+    // jj-read-only-mcp sends jj's warnings as a second block: keep them out of the returned data.
+    const jjFunctions = mcpHostFunctions(mcp.jj, undefined, { extraBlocksAsNotes: true })
+    const reviewerFunctions = [...jjFunctions, ...mcpHostFunctions(mcp.psql), ...readDoc]
     const reviewerInstructions = buildInstructions([
       prompt('reviewer'),
       prompt('codemode'),
@@ -788,7 +790,7 @@ export async function reviewPr(options: ReviewOptions): Promise<ReviewOutcome> {
         },
       }
     })
-    const orchestratorFunctions = [...mcpHostFunctions(mcp.jj), ...mcpHostFunctions(mcp.psql), ...githubFunctions, ...reviews.functions]
+    const orchestratorFunctions = [...jjFunctions, ...mcpHostFunctions(mcp.psql), ...githubFunctions, ...reviews.functions]
     const orchestratorInstructions = buildInstructions([
       prompt('orchestrator'),
       prompt('codemode'),

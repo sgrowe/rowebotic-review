@@ -137,6 +137,32 @@ describe('CodeMode with Monty', () => {
     }
   })
 
+  it('returns the first block and prints later blocks as notes when asked', async () => {
+    const blocks = ['data', 'Warning: one\nWarning: two\n']
+    const server = {
+      name: 'jj',
+      tools: fixture.jj!.tools,
+      call: async () => blocks.join('\n'),
+      callBlocks: async () => blocks,
+    } as unknown as McpServer
+    const show = (fns: HostFunction[]) => fns.filter(fn => fn.name === 'jj_file_show')
+    const split = new CodeMode({ pool, functions: show(mcpHostFunctions(server, undefined, { extraBlocksAsNotes: true })), signal: new AbortController().signal })
+    const joined = new CodeMode({ pool, functions: show(mcpHostFunctions(server)), signal: new AbortController().signal })
+    try {
+      const result = await split.run('text = await jj_file_show(revision="r", paths=["a"])\nprint("before")\ntext')
+      assert.equal(result.error, undefined, result.output)
+      assert.equal(result.output, '[jj_file_show] Warning: one\n[jj_file_show] Warning: two\nbefore\ndata')
+      assert.deepEqual(result.calls[0]!.notes, ['Warning: one\nWarning: two'])
+
+      const plain = await joined.run('await jj_file_show(revision="r", paths=["a"])')
+      assert.equal(plain.output, 'data\nWarning: one\nWarning: two\n')
+      assert.equal(plain.calls[0]!.notes, undefined)
+    } finally {
+      await split.close()
+      await joined.close()
+    }
+  })
+
   it('accepts TypedDict and Literal stubs for custom host functions', async () => {
     const review: HostFunction = {
       name: 'review',
