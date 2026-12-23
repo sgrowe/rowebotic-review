@@ -658,16 +658,15 @@ export async function reviewBatch(options: {
 export function reviewRouting(repo: Repo, pr: Pick<PullRequest, 'labels'>, canaryLabel?: string) {
   const label = canaryLabel?.toLowerCase()
   const canary = label !== undefined && pr.labels.some(({ name }) => name.toLowerCase() === label)
+  // Leaves room for the longest suffix within the 64-character key limit.
   const base = repoSlug(repo).slice(0, 48)
-  // Keep the longest Astra key within 64 characters without changing Daybreak keys.
-  const key = `${base.slice(0, 64 - ':astra:orchestrator'.length)}:astra`
   return {
     canary,
-    orchestrator: { canary, promptCacheKey: `${key}:orchestrator` },
+    orchestrator: { canary, promptCacheKey: `${base}:orchestrator` },
     reviewer: (security = false) => ({
       canary,
       security,
-      promptCacheKey: security ? `${base}:reviewer:blue` : `${key}:reviewer`,
+      promptCacheKey: security ? `${base}:reviewer:blue` : `${base}:reviewer`,
     }),
   }
 }

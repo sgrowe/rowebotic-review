@@ -38,7 +38,7 @@ Run `npm run install-locally` to install and link the tool. Node 24 runs the `.t
 
 ## Model and transport
 
-- The orchestrator and ordinary reviewers use `gpt-6.3-astra` on every PR. A concern with `security: true` in its frontmatter always uses `gpt-6-sol` with Daybreak Blue on each reviewer turn, including on canaries. All agents use `high` reasoning effort. A provider access error is reported as a failure of the affected reviewer.
+- The orchestrator and ordinary reviewers use `gpt-6.1-sol` on every PR. A concern with `security: true` in its frontmatter always uses `gpt-6-sol` with Daybreak Blue on each reviewer turn, including on canaries. All agents use `high` reasoning effort. A provider access error is reported as a failure of the affected reviewer.
 - ChatGPT subscription through the Codex backend: `openai` SDK with `baseURL: https://chatgpt.com/backend-api/codex`.
 - HTTP SSE through the raw `client.responses.create({ stream: true })`. Not `responses.stream()`: its strict event checks turn Codex quirks into errors. No WebSocket.
 - Stateless: `store: false` and the full input on every request.
@@ -77,7 +77,7 @@ Rules, per agent:
 - Output items are collected from `response.output_item.done` events by `output_index` and appended verbatim, including encrypted reasoning. Codex sends an **empty** `response.completed.output` (seen in the spike), so `completed.output` is used only as a fallback when nothing streamed, and to fill missing `encrypted_content`.
 - `response.completed` or `response.done` ends a response.
 
-Astra uses `<owner/repo>:astra:orchestrator` and `<owner/repo>:astra:reviewer`. Security reviewers always share `<owner/repo>:reviewer:blue`. The repository prefix is truncated to keep keys within 64 characters. Codex uses the cache key as the `session-id` header for routing. With a per-agent `session-id` a staggered reviewer's first request never hit its sibling's cache (0/6 in spike 5, against 5/6 with `session-id` = cache key).
+Sol uses `<owner/repo>:orchestrator` and `<owner/repo>:reviewer`. Security reviewers always share `<owner/repo>:reviewer:blue`. The repository prefix is truncated to keep keys within 64 characters. Codex uses the cache key as the `session-id` header for routing. With a per-agent `session-id` a staggered reviewer's first request never hit its sibling's cache (0/6 in spike 5, against 5/6 with `session-id` = cache key).
 
 **Staggered start**: the first reviewer for each model starts at once. Reviewers using that model wait until its first response completes or fails, so their first request can read its cached instructions prefix. A reviewer's 20-minute timer starts after the wait.
 
@@ -215,7 +215,7 @@ Batch scheduling, in-process:
 - First Rowebotic reviews qualify immediately within the age restrictions. PRs previously reviewed by Rowebotic require an unreviewed head commit at least two minutes old (commit timestamp, not push time).
 - Three-minute cooldown after individual errors only. Sleep 90 seconds when nothing qualifies or a scan/fetch fails.
 - After peers finish, `AuthError` stops the watcher. Account-wide limits pause polling until the latest account reset plus one minute. A missing reset time gives a one-hour wait.
-- Model-specific limits use the same timing per model. An Astra cooldown blocks all PRs, regardless of label. If an optional reviewer needs a paused model, the run stops before posting and that head waits for the model to recover. A new head can be evaluated independently. The watcher never substitutes a different model during a cooldown.
+- Model-specific limits use the same timing per model. A `gpt-6.1-sol` cooldown blocks all PRs, regardless of label. If an optional reviewer needs a paused model, the run stops before posting and that head waits for the model to recover. A new head can be evaluated independently. The watcher never substitutes a different model during a cooldown.
 - The first SIGINT or SIGTERM is a soft stop. There are no new searches, batches, PR launches, orchestrators or reviewers. A `start_review` call then raises and ends that run without posting, because a partial review would mark the head reviewed. A run that is already posting can finish. Work already running continues, and the process exits once it settles. Cloud Run sends SIGKILL about 10 seconds after SIGTERM, so a deploy usually still cuts a batch short. The next revision re-reviews those PRs, and a pending review left behind is flushed once it has been idle for 15 minutes.
 - A second signal aborts the active batch and the watcher. A third exits at once.
 - Cooldowns live in memory only. Run one watcher per repo.

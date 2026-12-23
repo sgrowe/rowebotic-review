@@ -8,7 +8,7 @@ import type { ProjectConfig } from '../src/config.ts'
 import { GitHub } from '../src/github.ts'
 import type { McpServer } from '../src/mcp.ts'
 
-it('uses the same Astra and Daybreak routes for canary and ordinary PRs in a mixed batch', async t => {
+it('uses the same Sol and Daybreak routes for canary and ordinary PRs in a mixed batch', async t => {
   const root = await mkdtemp(join(tmpdir(), 'rr-routing-'))
   const { HOME, PATH } = process.env
   t.after(async () => {
@@ -53,8 +53,8 @@ while (await wait_reviews())["running"]:
     prepare: async () => {}, wait: async () => {}, start: async () => {}, close: async () => {},
     review: async pr => {
       const canary = pr.number === 1
-      const base = 'o/r:astra'
-      const ordinary = 'gpt-6.3-astra'
+      const base = 'o/r'
+      const ordinary = 'gpt-6.1-sol'
       const requests: unknown[] = []
       const model: ModelCaller = async req => {
         const body = requestBody(req)

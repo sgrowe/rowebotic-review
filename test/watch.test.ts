@@ -307,12 +307,12 @@ describe('model cooldowns', () => {
     assert.deepEqual(t.waiting.map(w => w.at), [expiry + 360_000, expiry + 360_000])
   })
 
-  it('holds both canary and ordinary PRs when Astra has no known reset time', async () => {
+  it('holds both canary and ordinary PRs when Sol has no known reset time', async () => {
     const order = [1, 2, 3, 4, 5, 6, 7]
     const prs = Object.fromEntries(order.map(n => [n, { sha: String(n), committedAt: recent, reviews: [], canary: n === 1 || n === 6 }]))
     const t = fake(prs, order)
     t.setOnReview(n => {
-      if (n === 1) throw new UsageLimitError('usage_not_included', undefined, 'gpt-6.3-astra')
+      if (n === 1) throw new UsageLimitError('usage_not_included', undefined, 'gpt-6.1-sol')
       t.submit(n)
     })
     await t.watcher.run()
@@ -323,7 +323,7 @@ describe('model cooldowns', () => {
     ])
   })
 
-  it('respects the latest Astra reset even when a PR gains the canary label', async () => {
+  it('respects the latest Sol reset even when a PR gains the canary label', async () => {
     const prs = {
       1: { sha: 'a', committedAt: recent, reviews: [], canary: false },
       2: { sha: 'b', committedAt: recent, reviews: [], canary: false },
@@ -332,7 +332,7 @@ describe('model cooldowns', () => {
     const t = fake(prs, [1, 2, 3])
     t.setOnReview(n => {
       if (n === 3) t.submit(n)
-      else throw new UsageLimitError('limited', NOW + n * 1000, 'gpt-6.3-astra')
+      else throw new UsageLimitError('limited', NOW + n * 1000, 'gpt-6.1-sol')
     })
     await t.watcher.reviewBatch()
     assert.deepEqual(t.waiting.map(w => w.at), [NOW + 62_000, NOW + 62_000])
@@ -350,7 +350,7 @@ describe('model cooldowns', () => {
   it('keeps the global wait independent of a longer model wait in the same batch', async () => {
     const t = fake({ 1: { sha: 'a', committedAt: recent, reviews: [], canary: true }, 2: { sha: 'b', committedAt: recent, reviews: [] } }, [1, 2])
     t.setOnReview(n => {
-      if (n === 1) throw new UsageLimitError('missing entitlement', undefined, 'gpt-6.3-astra')
+      if (n === 1) throw new UsageLimitError('missing entitlement', undefined, 'gpt-6.1-sol')
       throw new UsageLimitError('account', NOW + 1000)
     })
     await t.watcher.run()

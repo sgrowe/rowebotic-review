@@ -199,7 +199,7 @@ describe('callModel', () => {
     assert.equal(response.requestId, 'req_1')
     assert.equal(response.turnState, 'ts_1')
     const body = JSON.parse(fake.bodies[0]!)
-    assert.equal(body.model, 'gpt-6.3-astra')
+    assert.equal(body.model, 'gpt-6.1-sol')
     assert.equal(Object.hasOwn(body, 'instructions'), false)
     assert.deepEqual(body.input, [
       { role: 'developer', content: [{ type: 'input_text', text: 'review' }] },
@@ -270,9 +270,9 @@ describe('callModel', () => {
 
   it('isolates a missing model entitlement and keeps account limits global on HTTP errors', async () => {
     for (const [error, model] of [
-      [{ type: 'usage_not_included' }, 'gpt-6.3-astra'],
+      [{ type: 'usage_not_included' }, 'gpt-6.1-sol'],
       [{ type: 'usage_not_included', scope: 'account' }, undefined],
-      [{ type: 'usage_limit_reached', model: 'gpt-6.3-astra' }, undefined],
+      [{ type: 'usage_limit_reached', model: 'gpt-6.1-sol' }, undefined],
     ] as const) {
       const limit = () => new Response(JSON.stringify({ error }), { status: 429 })
       const { promise, retries } = await run([limit], { canary: true })

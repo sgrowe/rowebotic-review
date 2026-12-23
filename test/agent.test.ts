@@ -94,7 +94,7 @@ describe('runAgent', () => {
     assert.equal(reviewRouting(repo, { labels: [] }, 'team-nova').canary, false)
   })
 
-  it('keeps Astra cache keys within 64 characters for long repository names', () => {
+  it('keeps cache keys within 64 characters for long repository names', () => {
     const routing = reviewRouting({ owner: 'o', name: 'r'.repeat(80) }, { labels: [{ name: 'trial' }] }, 'trial')
     assert.ok(routing.orchestrator.promptCacheKey.length <= 64)
     assert.ok(routing.reviewer().promptCacheKey.length <= 64)
@@ -111,7 +111,7 @@ describe('runAgent', () => {
     const firstRecord = JSON.parse((await readFile(t.path, 'utf8')).split('\n')[0]!)
     assert.equal(firstRecord.model, 'gpt-6-sol')
     assert.deepEqual(firstRecord.access_programs, { cyber: 'daybreak_blue' })
-    assert.equal(requestBody({ ...t.requests[0]!.req, security: false }).model, 'gpt-6.3-astra')
+    assert.equal(requestBody({ ...t.requests[0]!.req, security: false }).model, 'gpt-6.1-sol')
     assert.equal('access_programs' in requestBody({ ...t.requests[0]!.req, security: false }), false)
   })
 
